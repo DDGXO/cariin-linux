@@ -78,4 +78,23 @@ extern "C" {
 
     pub(super) fn webkit_javascript_result_get_js_value(js_result: *mut c_void) -> *mut c_void;
     pub(super) fn jsc_value_to_string(value: *mut c_void) -> *mut c_char;
+
+    pub(super) fn webkit_web_view_get_snapshot(
+        web_view: *mut c_void,
+        region: c_int,
+        options: c_int,
+        cancellable: *mut c_void,
+        callback: *const c_void,
+        user_data: *mut c_void,
+    );
+    pub(super) fn webkit_web_view_get_snapshot_finish(
+        web_view: *mut c_void,
+        result: *mut c_void,
+        error: *mut *mut c_void,
+    ) -> *mut c_void;
+
+    pub(super) fn cairo_surface_write_to_png(surface: *mut c_void, filename: *const c_char) -> c_int;
+    pub(super) fn cairo_image_surface_get_width(surface: *mut c_void) -> c_int;
+    pub(super) fn cairo_image_surface_get_height(surface: *mut c_void) -> c_int;
+    pub(super) fn cairo_surface_destroy(surface: *mut c_void);
 }

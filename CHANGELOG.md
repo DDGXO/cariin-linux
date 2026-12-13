@@ -3,6 +3,19 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.1.0] - 2026-12-13
+
+### Added
+- Agent socket `eval <js>` runs JavaScript in the active page and
+  replies with the JSON result.
+- Agent socket `screenshot <path>` saves a PNG snapshot of the visible
+  page and replies with path, width, height, and bytes.
+- Built-in client accepts `eval` and `screenshot` too.
+
+### Changed
+- Release binary builds against an older glibc baseline, so it runs on
+  older distributions without glibc version warnings.
+
 ## [0.0.7] - 2026-12-13
 
 ### Fixed

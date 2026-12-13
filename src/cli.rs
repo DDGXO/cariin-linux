@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::json::{self, JsonVal};
 
 pub fn is_cli_command(arg: &str) -> bool {
-    matches!(arg, "ping" | "open" | "snapshot" | "page" | "click" | "tabs")
+    matches!(arg, "ping" | "open" | "snapshot" | "page" | "click" | "tabs" | "eval" | "screenshot")
 }
 
 #[cfg(unix)]
@@ -22,7 +22,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn print_usage() {
-    eprintln!("Usage: cariin <ping|open <url>|snapshot|page|click <ref>|tabs>");
+    eprintln!("Usage: cariin <ping|open <url>|snapshot|page|click <ref>|tabs|eval <js>|screenshot [path]>");
 }
 
 #[cfg(unix)]
@@ -196,12 +196,22 @@ pub fn run(args: &[String]) -> i32 {
     }
     let cmd = match args[0].as_str() {
         "ping" | "snapshot" | "page" | "tabs" => args[0].clone(),
-        "open" | "click" => {
+        "open" | "click" | "eval" => {
             if args.len() < 2 || args[1].trim().is_empty() {
                 print_usage();
                 return 1;
             }
             format!("{} {}", args[0], args[1..].join(" "))
+        }
+        "screenshot" => {
+            let raw = args.get(1).map(String::as_str).unwrap_or("screenshot.png");
+            let path = std::path::Path::new(raw);
+            let abs = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir().unwrap_or_default().join(path)
+            };
+            format!("screenshot {}", abs.display())
         }
         _ => {
             print_usage();

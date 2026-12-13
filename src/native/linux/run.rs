@@ -11,7 +11,9 @@ use crate::net;
 use crate::store;
 
 use super::ffi::{
-    g_error_free, g_free, g_object_unref, g_signal_connect_data, g_timeout_add, gtk_box_new,
+    cairo_image_surface_get_height, cairo_image_surface_get_width, cairo_surface_destroy,
+    cairo_surface_write_to_png, g_error_free, g_free, g_object_unref, g_signal_connect_data,
+    g_timeout_add, gtk_box_new,
     gtk_box_pack_start, gtk_container_add, gtk_init, gtk_main, gtk_main_quit,
     gtk_stack_add_named, gtk_stack_new, gtk_widget_hide, gtk_widget_set_size_request,
     gtk_widget_show_all, gtk_window_new, gtk_window_set_default_size, gtk_window_set_title,
@@ -20,8 +22,9 @@ use super::ffi::{
     webkit_policy_decision_ignore, webkit_uri_request_get_uri, webkit_web_context_new_ephemeral,
     webkit_web_view_can_go_back, webkit_web_view_can_go_forward,
     webkit_web_view_evaluate_javascript, webkit_web_view_evaluate_javascript_finish,
-    webkit_web_view_get_title, webkit_web_view_get_uri, webkit_web_view_new,
-    webkit_web_view_new_with_context, GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
+    webkit_web_view_get_snapshot, webkit_web_view_get_snapshot_finish, webkit_web_view_get_title,
+    webkit_web_view_get_uri, webkit_web_view_new, webkit_web_view_new_with_context,
+    GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
     WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION,
 };
 use super::shell::{cstr, make_ui_wv, NativeShell};
@@ -117,6 +120,106 @@ struct PageEvalCtx {
 
 struct PageClickCtx {
     reply: mpsc::Sender<String>,
+}
+
+struct EvalCtx {
+    reply: mpsc::Sender<String>,
+}
+
+struct ScreenshotCtx {
+    path: String,
+    reply: mpsc::Sender<String>,
+}
+
+#[repr(C)]
+struct GError {
+    domain: u32,
+    code: c_int,
+    message: *mut std::ffi::c_char,
+}
+
+fn gerror_message(err: *mut c_void) -> String {
+    if err.is_null() {
+        return "unknown error".into();
+    }
+    unsafe {
+        let e = &*(err as *const GError);
+        let msg = if e.message.is_null() {
+            "unknown error".to_string()
+        } else {
+            CStr::from_ptr(e.message).to_string_lossy().to_string()
+        };
+        g_error_free(err);
+        msg
+    }
+}
+
+extern "C" fn on_eval_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
+    let ctx = unsafe { Box::from_raw(user_data as *mut EvalCtx) };
+    let mut err: *mut c_void = std::ptr::null_mut();
+    let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
+    if !err.is_null() {
+        let msg = gerror_message(err);
+        let _ = ctx.reply.send(format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&msg)));
+        return;
+    }
+    if val.is_null() {
+        let _ = ctx.reply.send(r#"{"ok":true,"result":null}"#.into());
+        return;
+    }
+    let raw = unsafe {
+        let ptr = jsc_value_to_string(val);
+        g_object_unref(val);
+        if ptr.is_null() {
+            let _ = ctx.reply.send(r#"{"ok":true,"result":null}"#.into());
+            return;
+        }
+        let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
+        g_free(ptr as *mut c_void);
+        s
+    };
+    // raw is the wrapper JSON: {"ok":true,"result":...} or {"ok":false,...}
+    if json::parse(&raw).is_some() {
+        let _ = ctx.reply.send(raw);
+    } else {
+        let _ = ctx
+            .reply
+            .send(format!(r#"{{"ok":true,"result":{}}}"#, json::escape(&raw)));
+    }
+}
+
+extern "C" fn on_screenshot_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
+    let ctx = unsafe { Box::from_raw(user_data as *mut ScreenshotCtx) };
+    let mut err: *mut c_void = std::ptr::null_mut();
+    let surface = unsafe { webkit_web_view_get_snapshot_finish(wv, res, &mut err) };
+    if !err.is_null() || surface.is_null() {
+        let msg = gerror_message(err);
+        let _ = ctx.reply.send(format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&msg)));
+        return;
+    }
+    let (width, height, status) = unsafe {
+        let w = cairo_image_surface_get_width(surface);
+        let h = cairo_image_surface_get_height(surface);
+        let cs = cstr(&ctx.path);
+        let st = cairo_surface_write_to_png(surface, cs.as_ptr());
+        cairo_surface_destroy(surface);
+        (w, h, st)
+    };
+    if status != 0 {
+        let _ = ctx.reply.send(format!(
+            r#"{{"ok":false,"error":{}}}"#,
+            json::escape(&format!("cannot write PNG to {}", ctx.path))
+        ));
+        return;
+    }
+    let bytes = std::fs::metadata(&ctx.path).map(|m| m.len()).unwrap_or(0);
+    let _ = ctx.reply.send(format!(
+        r#"{{"ok":true,"path":{},"width":{},"height":{},"bytes":{}}}"#,
+        json::escape(&ctx.path),
+        width,
+        height,
+        bytes
+    ));
 }
 
 extern "C" fn on_page_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
@@ -222,6 +325,59 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                     std::ptr::null(),
                     std::ptr::null_mut(),
                     on_page_js_done as *const c_void,
+                    Box::into_raw(ctx) as *mut c_void,
+                );
+            }
+            continue;
+        }
+        if trimmed == "eval" || trimmed.starts_with("eval ") {
+            let script = trimmed[4..].trim();
+            if script.is_empty() {
+                let _ = req.reply.send(r#"{"ok":false,"error":"missing script"}"#.into());
+                continue;
+            }
+            let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
+            if shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+                let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
+                continue;
+            }
+            let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
+            let ctx = Box::new(EvalCtx { reply: req.reply });
+            let cs = cstr(&agent::eval_wrap_js(script));
+            unsafe {
+                webkit_web_view_evaluate_javascript(
+                    active_wv,
+                    cs.as_ptr(),
+                    -1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    on_eval_js_done as *const c_void,
+                    Box::into_raw(ctx) as *mut c_void,
+                );
+            }
+            continue;
+        }
+        if trimmed == "screenshot" || trimmed.starts_with("screenshot ") {
+            let path = trimmed[10..].trim().to_string();
+            if path.is_empty() {
+                let _ = req.reply.send(r#"{"ok":false,"error":"missing path"}"#.into());
+                continue;
+            }
+            let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
+            if shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+                let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
+                continue;
+            }
+            let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
+            let ctx = Box::new(ScreenshotCtx { path, reply: req.reply });
+            unsafe {
+                webkit_web_view_get_snapshot(
+                    active_wv,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    on_screenshot_done as *const c_void,
                     Box::into_raw(ctx) as *mut c_void,
                 );
             }

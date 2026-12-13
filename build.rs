@@ -6,5 +6,6 @@ fn main() {
         println!("cargo:rustc-link-lib=glib-2.0");
         println!("cargo:rustc-link-lib=webkit2gtk-4.1");
         println!("cargo:rustc-link-lib=javascriptcoregtk-4.1");
+        println!("cargo:rustc-link-lib=cairo");
     }
 }

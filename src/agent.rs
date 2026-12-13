@@ -88,6 +88,13 @@ pub fn format_page_response(items: &[PageItem]) -> String {
     format!(r#"{{"ok":true,"items":[{}]}}"#, parts.join(","))
 }
 
+pub fn eval_wrap_js(script: &str) -> String {
+    let inner = json::escape(script);
+    format!(
+        r#"(function(){{try{{var v=eval({inner});var out;try{{out=JSON.stringify(v===undefined?null:v);}}catch(e2){{out=JSON.stringify(String(v));}}return JSON.stringify({{ok:true,result:JSON.parse(out)}});}}catch(e){{return JSON.stringify({{ok:false,error:String(e&&e.message?e.message:e)}});}}}})()"#
+    )
+}
+
 pub fn click_page_js(index: usize) -> String {
     format!(
         r#"(function(){{var els=window.__cariinRefs||[];var el=els[{index}];if(!el)return "missing";if(el.scrollIntoView)el.scrollIntoView({{block:"center"}});el.click();return "ok";}})()"#
