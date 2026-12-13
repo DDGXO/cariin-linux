@@ -3,6 +3,12 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.2.1] - 2026-12-13
+
+### Changed
+- README documents the agent `eval`, `screenshot`, and `watch`
+  commands and shows the current version.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

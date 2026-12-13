@@ -5,7 +5,7 @@
 **A fast, native Linux browser and work environment,
 built for you and your agents.**
 
-![Version](https://img.shields.io/badge/version-alpha%200.0.2-blue)
+![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 
@@ -93,6 +93,20 @@ performance, and account, each section with real controls.
 its own repo. With Cariin open, it drives this window over a Unix
 socket: open pages, snapshot element refs, click, list tabs. Without
 the GUI, it browses headless on its own, literally CLI only.
+
+GUI commands for agents:
+
+- `eval <js>` runs JavaScript in the active page and prints the JSON
+  result.
+- `screenshot [path]` saves a PNG of the visible page.
+- `watch [url] [--frames N] [--interval secs] [--out folder]` plays a
+  video in the window, saves PNG frames at the interval, and writes
+  the caption track as a timestamped transcript, so an agent can look
+  at the frames one by one and read what was said. No URL watches the
+  active page.
+
+`eval` and `screenshot` need this GUI window. Headless `watch` only
+works for a direct media URL with ffmpeg installed.
 
 ## Build from source
 
