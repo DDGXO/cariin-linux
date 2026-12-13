@@ -116,6 +116,7 @@ impl AppState {
                 blocked_count: 0,
                 can_back: false,
                 can_forward: false,
+                agent: false,
             }],
             closed_tabs: vec![],
             kept_sites: vec![
@@ -171,5 +172,11 @@ impl AppState {
 
     pub fn active_tab(&self) -> Option<&TabItem> {
         self.tabs.iter().find(|t| t.id == self.active_tab_id)
+    }
+
+    pub fn agent_tab(&self) -> Option<&TabItem> {
+        self.tabs
+            .iter()
+            .find(|t| t.agent && t.profile_id == self.active_profile_id)
     }
 }

@@ -36,6 +36,7 @@ pub(super) struct NativeShell {
     pub(super) last_split_visible: bool,
     pub(super) last_sidebar_mode: i32,
     pub(super) last_stack_web: bool,
+    pub(super) last_content_visible: bool,
     pub(super) agent_rx: Receiver<AgentRequest>,
     pub(super) page_refs: Vec<PageItem>,
 }

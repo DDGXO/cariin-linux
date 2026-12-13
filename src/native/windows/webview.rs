@@ -232,7 +232,7 @@ pub(super) fn create_ui_webview(
     }
 }
 
-fn update_active_tab_from_webview(wv: &ICoreWebView2, shell_rc: &Rc<RefCell<WinShell>>) {
+fn update_tab_from_webview(wv: &ICoreWebView2, shell_rc: &Rc<RefCell<WinShell>>, kind: ContentKind) {
     let mut uri_ptr = PWSTR::null();
     let url = if unsafe { wv.Source(&mut uri_ptr) }.is_ok() {
         take_pwstr(uri_ptr)
@@ -253,9 +253,18 @@ fn update_active_tab_from_webview(wv: &ICoreWebView2, shell_rc: &Rc<RefCell<WinS
     }
 
     let mut shell = shell_rc.borrow_mut();
-    let active_id = shell.state.active_tab_id.clone();
-    if let Some(tab) = shell.state.tabs.iter_mut().find(|t| t.id == active_id) {
-        if !url.is_empty() && tab.url != "cariin://newtab" {
+    // Split view navigations belong to the split (agent) tab,
+    // never to the user's active tab.
+    let target_id = if matches!(kind, ContentKind::Split) {
+        if url.contains("://") && url != "about:blank" {
+            shell.last_split_url = url.clone();
+        }
+        shell.state.split_tab_id.clone().unwrap_or_default()
+    } else {
+        shell.state.active_tab_id.clone()
+    };
+    if let Some(tab) = shell.state.tabs.iter_mut().find(|t| t.id == target_id) {
+        if !url.is_empty() && url != "about:blank" && tab.url != "cariin://newtab" {
             tab.url = url;
         }
         if !title.is_empty() && tab.url != "cariin://newtab" {
@@ -283,7 +292,7 @@ pub(super) fn create_content_webview(
 
             attach_cariin_scheme(&env_clone, &wv, "stage");
 
-            if !matches!(kind, ContentKind::Split) {
+            {
                 let shell_nav = Rc::clone(&shell_rc);
                 let nav_start =
                     NavigationStartingEventHandler::create(Box::new(move |_wv, args| {
@@ -327,7 +336,7 @@ pub(super) fn create_content_webview(
                 let shell_done = Rc::clone(&shell_rc);
                 let nav_done = NavigationCompletedEventHandler::create(Box::new(move |wv, _| {
                     if let Some(wv) = wv {
-                        update_active_tab_from_webview(&wv, &shell_done);
+                        update_tab_from_webview(&wv, &shell_done, kind);
                     }
                     Ok(())
                 }));
@@ -339,7 +348,7 @@ pub(super) fn create_content_webview(
                 let shell_src = Rc::clone(&shell_rc);
                 let src_changed = SourceChangedEventHandler::create(Box::new(move |wv, _| {
                     if let Some(wv) = wv {
-                        update_active_tab_from_webview(&wv, &shell_src);
+                        update_tab_from_webview(&wv, &shell_src, kind);
                     }
                     Ok(())
                 }));
@@ -352,7 +361,7 @@ pub(super) fn create_content_webview(
                 let title_changed =
                     DocumentTitleChangedEventHandler::create(Box::new(move |wv, _| {
                         if let Some(wv) = wv {
-                            update_active_tab_from_webview(&wv, &shell_title);
+                            update_tab_from_webview(&wv, &shell_title, kind);
                         }
                         Ok(())
                     }));

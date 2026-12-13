@@ -52,6 +52,42 @@ thread_local! {
     static DEMO_TLS: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+fn agent_target(shell: &WinShell, force_active: bool) -> (Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2>, String) {
+    let active_wv = if shell.state.is_private() {
+        shell.private.webview.clone()
+    } else {
+        shell.content.webview.clone()
+    };
+    if !force_active {
+        if let Some(agent_tab) = shell.state.agent_tab() {
+            if agent_tab.id == shell.state.active_tab_id {
+                return (active_wv, agent_tab.url.clone());
+            }
+            if !shell.state.is_private()
+                && shell.state.split_tab_id.as_deref() == Some(agent_tab.id.as_str())
+            {
+                return (shell.split.webview.clone(), agent_tab.url.clone());
+            }
+            return (None, String::new());
+        }
+    }
+    let url = shell.state.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+    (active_wv, url)
+}
+
+fn ensure_agent_visible(shell: &mut WinShell) {
+    let Some(agent_id) = shell.state.agent_tab().map(|t| t.id.clone()) else {
+        return;
+    };
+    if shell.state.is_private() || shell.state.active_tab_id == agent_id {
+        return;
+    }
+    if shell.state.split_tab_id.as_deref() != Some(agent_id.as_str()) {
+        shell.state.split_tab_id = Some(agent_id);
+        sync_ui(shell);
+    }
+}
+
 fn handle_agent_poll(shell_rc: &Rc<RefCell<WinShell>>) {
     let mut requests = Vec::new();
     {
@@ -68,26 +104,21 @@ fn handle_agent_poll(shell_rc: &Rc<RefCell<WinShell>>) {
     let mut needs_sync = false;
     for req in requests {
         let trimmed = req.cmd.trim();
-        if trimmed == "page" {
-            let active_url = shell
-                .state
-                .active_tab()
-                .map(|t| t.url.as_str())
-                .unwrap_or("");
+        if trimmed == "page" || trimmed == "page agent" || trimmed == "page active" {
+            let force_active = trimmed == "page active";
+            if !force_active {
+                ensure_agent_visible(&mut shell);
+            }
+            let (active_wv, target_url) = agent_target(&shell, force_active);
             if shell.state.active_surface != ActiveSurface::Web
-                || active_url.is_empty()
-                || active_url == "cariin://newtab"
+                || target_url.is_empty()
+                || target_url == "cariin://newtab"
             {
                 let _ = req
                     .reply
                     .send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
                 continue;
             }
-            let active_wv = if shell.state.is_private() {
-                shell.private.webview.clone()
-            } else {
-                shell.content.webview.clone()
-            };
             let Some(wv) = active_wv else {
                 let _ = req
                     .reply
@@ -130,24 +161,16 @@ fn handle_agent_poll(shell_rc: &Rc<RefCell<WinShell>>) {
                     .parse::<usize>()
                     .ok()
                     .filter(|&n| n >= 1 && n <= shell.page_refs.len());
-                let active_url = shell
-                    .state
-                    .active_tab()
-                    .map(|t| t.url.as_str())
-                    .unwrap_or("");
+                ensure_agent_visible(&mut shell);
+                let (active_wv, target_url) = agent_target(&shell, false);
                 if idx.is_none()
                     || shell.state.active_surface != ActiveSurface::Web
-                    || active_url.is_empty()
-                    || active_url == "cariin://newtab"
+                    || target_url.is_empty()
+                    || target_url == "cariin://newtab"
                 {
                     let _ = req.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
                     continue;
                 }
-                let active_wv = if shell.state.is_private() {
-                    shell.private.webview.clone()
-                } else {
-                    shell.content.webview.clone()
-                };
                 let Some(wv) = active_wv else {
                     let _ = req
                         .reply

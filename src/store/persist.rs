@@ -23,8 +23,8 @@ pub(super) fn serialize_persistent(s: &AppState) -> String {
     out.push_str(&format!("  \"spaces\": [{}],\n", spaces.join(",")));
 
     let tabs: Vec<String> = s.tabs.iter().filter(|t| !priv_ids.contains(&t.profile_id.as_str())).map(|t| {
-        format!("{{\"id\":{},\"profile_id\":{},\"space_id\":{},\"title\":{},\"url\":{},\"pinned\":{},\"folder\":{},\"sleeping\":{}}}",
-            json::escape(&t.id), json::escape(&t.profile_id), json::escape(&t.space_id), json::escape(&t.title), json::escape(&t.url), t.pinned, json::escape(&t.folder), t.sleeping)
+        format!("{{\"id\":{},\"profile_id\":{},\"space_id\":{},\"title\":{},\"url\":{},\"pinned\":{},\"folder\":{},\"sleeping\":{},\"agent\":{}}}",
+            json::escape(&t.id), json::escape(&t.profile_id), json::escape(&t.space_id), json::escape(&t.title), json::escape(&t.url), t.pinned, json::escape(&t.folder), t.sleeping, t.agent)
     }).collect();
     out.push_str(&format!("  \"tabs\": [{}],\n", tabs.join(",")));
 

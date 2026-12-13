@@ -119,6 +119,7 @@ pub fn load_state() -> AppState {
                     blocked_count: 0,
                     can_back: false,
                     can_forward: false,
+                    agent: o.get("agent").and_then(JsonVal::as_bool).unwrap_or(false),
                 })
             })
             .collect();

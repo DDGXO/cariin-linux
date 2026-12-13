@@ -56,6 +56,7 @@ fn ensure_active_tab(state: &mut AppState) {
                 blocked_count: 0,
                 can_back: false,
                 can_forward: false,
+                agent: false,
             });
             state.active_tab_id = nid;
         }
@@ -167,6 +168,91 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
             state.nav_seq += 1;
             state.status_notice.clear();
         }
+        "agent_open" => {
+            // Open or reuse the agent tab without touching the
+            // user's active tab. The agent tab is shown in the
+            // split view beside the user tab; in a private profile
+            // it becomes active instead, because the split view
+            // does not use the ephemeral private context.
+            let raw = str_arg("url");
+            if raw.trim().is_empty() {
+                state.status_notice = "Empty URL ignored".into();
+                return Ok(());
+            }
+            let engine = state.settings.get("search.engine").cloned().unwrap_or_else(|| "https://duckduckgo.com/?q=".into());
+            let target = net::normalize_url_or_search(&raw, &engine);
+            let domain = net::extract_domain(&target);
+            let blocker_on = state.active_profile().is_some_and(|p| p.blocker_enabled);
+            if net::is_focus_blocked(&domain, state.focus.active, &state.focus.blocked_domains) {
+                state.status_notice = format!("Blocked by Focus Round: {domain}");
+                return Ok(());
+            }
+            if net::is_blocked_domain(&domain, blocker_on, &state.paused_blocker_domains) {
+                state.total_blocked += 1;
+                state.status_notice = format!("Blocked tracker/ad domain: {domain}");
+                return Ok(());
+            }
+            let pid = state.active_profile_id.clone();
+            let is_priv = state.is_private();
+            let agent_id = match state.tabs.iter().position(|t| t.agent && t.profile_id == pid) {
+                Some(pos) => {
+                    let tab = &mut state.tabs[pos];
+                    tab.sleeping = false;
+                    tab.url = target.clone();
+                    tab.title = if target == "cariin://newtab" {
+                        "Agent".into()
+                    } else {
+                        format!("Agent: {domain}")
+                    };
+                    tab.id.clone()
+                }
+                None => {
+                    let id = next_id("tab");
+                    state.tabs.push(TabItem {
+                        id: id.clone(),
+                        profile_id: pid.clone(),
+                        space_id: state.active_space_id.clone(),
+                        title: if target == "cariin://newtab" {
+                            "Agent".into()
+                        } else {
+                            format!("Agent: {domain}")
+                        },
+                        url: target.clone(),
+                        pinned: false,
+                        folder: String::new(),
+                        sleeping: false,
+                        blocked_count: 0,
+                        can_back: false,
+                        can_forward: false,
+                        agent: true,
+                    });
+                    id
+                }
+            };
+            if is_priv || state.active_tab_id == agent_id {
+                state.active_tab_id = agent_id.clone();
+                if state.split_tab_id.as_deref() == Some(agent_id.as_str()) {
+                    state.split_tab_id = None;
+                }
+            } else {
+                state.split_tab_id = Some(agent_id);
+            }
+            if !is_priv && target != "cariin://newtab" {
+                state.history.insert(0, HistoryItem {
+                    id: next_id("hist"),
+                    profile_id: pid,
+                    title: domain.clone(),
+                    url: target,
+                    visited_at: now_secs(),
+                });
+                if !domain.is_empty() {
+                    *state.time_by_domain.entry(domain).or_insert(0) += 60;
+                }
+            }
+            state.active_surface = ActiveSurface::Web;
+            state.nav_seq += 1;
+            state.status_notice.clear();
+        }
         "webview_meta" => {
             let url = str_arg("url");
             let title = str_arg("title");
@@ -199,6 +285,7 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                 blocked_count: 0,
                 can_back: false,
                 can_forward: false,
+                agent: false,
             });
             state.active_tab_id = id;
             state.active_surface = ActiveSurface::Web;
@@ -252,6 +339,7 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                     blocked_count: 0,
                     can_back: false,
                     can_forward: false,
+                    agent: false,
                 });
                 state.active_tab_id = new_id;
                 state.active_surface = ActiveSurface::Web;
@@ -344,6 +432,7 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                     blocked_count: 0,
                     can_back: false,
                     can_forward: false,
+                    agent: false,
                 });
                 state.active_tab_id = new_id;
                 state.active_surface = ActiveSurface::Web;
@@ -421,6 +510,7 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                     title: "New Tab".into(), url: "cariin://newtab".into(),
                     pinned: false, folder: String::new(), sleeping: false,
                     blocked_count: 0, can_back: false, can_forward: false,
+                    agent: false,
                 });
                 state.active_profile_id = pid;
                 state.active_space_id = sid;
@@ -631,6 +721,7 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                     id: tid.clone(), profile_id: state.active_profile_id.clone(), space_id: state.active_space_id.clone(),
                     title: mw.title, url: mw.url, pinned: false, folder: String::new(), sleeping: false,
                     blocked_count: 0, can_back: false, can_forward: false,
+                    agent: false,
                 });
                 state.active_tab_id = tid;
                 state.active_surface = ActiveSurface::Web;

@@ -56,7 +56,17 @@ pub(super) fn sync_ui(shell: &mut NativeShell) {
         }
 
         let active_url = shell.state.active_tab().map(|t| t.url.clone()).unwrap_or_else(|| "cariin://newtab".into());
-        let is_real_web = shell.state.active_surface == ActiveSurface::Web && active_url != "cariin://newtab";
+        // The split view can hold a real page (the agent tab) while
+        // the user's active tab is still the new tab page, so the
+        // web stack must show in that case too.
+        let split_real = shell
+            .state
+            .split_tab_id
+            .as_ref()
+            .and_then(|id| shell.state.tabs.iter().find(|t| &t.id == id))
+            .is_some_and(|t| t.url != "cariin://newtab");
+        let is_real_web = shell.state.active_surface == ActiveSurface::Web
+            && (active_url != "cariin://newtab" || split_real);
         if is_real_web != shell.last_stack_web {
             shell.last_stack_web = is_real_web;
             let stack_name = if is_real_web { cstr("web") } else { cstr("internal") };
@@ -73,8 +83,23 @@ pub(super) fn sync_ui(shell: &mut NativeShell) {
                 gtk_widget_hide(shell.private_wv);
                 gtk_widget_show(shell.content_wv);
             }
+            // Force the primary pane visibility check below to run
+            // again for the newly shown web view.
+            shell.last_content_visible = true;
         }
         let active_wv = if private_visible { shell.private_wv } else { shell.content_wv };
+
+        // Hide the blank primary pane when only the split (agent)
+        // page is real, so the agent page gets the full width.
+        let content_visible = active_url != "cariin://newtab" || !split_real;
+        if content_visible != shell.last_content_visible {
+            shell.last_content_visible = content_visible;
+            if content_visible {
+                gtk_widget_show(active_wv);
+            } else {
+                gtk_widget_hide(active_wv);
+            }
+        }
 
         // A nav_seq bump with the same URL must not reload: calling
         // load_uri again mid-load interrupts media loads and crashes

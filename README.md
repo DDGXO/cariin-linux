@@ -105,6 +105,14 @@ GUI commands for agents:
   at the frames one by one and read what was said. No URL watches the
   active page.
 
+- Agent cursor: an amber Agent cursor glides to the target before
+  an agent click fires, so a human can follow along. It never
+  takes the user's own clicks.
+- Agent tab: `open --agent <url>` from cariin-cli opens a separate
+  tab labeled Agent beside the user's tab. Agent page, click,
+  eval, and screenshot act on that tab; the user's tab is
+  untouched.
+
 `eval` and `screenshot` need this GUI window. Headless `watch` only
 works for a direct media URL with ffmpeg installed.
 

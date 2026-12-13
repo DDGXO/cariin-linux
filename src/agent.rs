@@ -104,9 +104,82 @@ pub fn eval_wrap_js_fallback(script: &str) -> String {
     )
 }
 
+// Shared agent cursor overlay: a fixed amber arrow with an Agent
+// label that glides from its previous position to the target point
+// over about 400ms, fires the callback at arrival, stays briefly,
+// then fades out. pointer-events is none, so it never steals the
+// user's own clicks.
+fn agent_cursor_js() -> &'static str {
+    r##"function cariinAgentCursor(tx,ty,done){
+  var prev=window.__cariinAgentCursorPos||{x:24,y:24};
+  var old=document.getElementById('cariin-agent-cursor');
+  if(old)old.remove();
+  var d=document.createElement('div');
+  d.id='cariin-agent-cursor';
+  d.setAttribute('aria-hidden','true');
+  d.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;opacity:0;transform:translate('+prev.x+'px,'+prev.y+'px);transition:transform 400ms cubic-bezier(.22,.61,.36,1),opacity 120ms linear;will-change:transform,opacity;';
+  d.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#f59e0b" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/></svg><span style="position:absolute;left:16px;top:14px;background:#f59e0b;color:#1c1005;font:600 11px system-ui,sans-serif;padding:1px 6px;border-radius:999px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35)">Agent</span>';
+  (document.body||document.documentElement).appendChild(d);
+  window.__cariinAgentCursorPos={x:tx,y:ty};
+  // Force a reflow so the transition starts from the previous
+  // position even when animation frames are throttled.
+  void d.offsetWidth;
+  d.style.opacity='1';
+  d.style.transform='translate('+tx+'px,'+ty+'px)';
+  setTimeout(function(){
+    d.style.transition='transform 90ms ease-out,opacity 300ms linear 550ms';
+    d.style.transform='translate('+tx+'px,'+ty+'px) scale(.82)';
+    if(done)done();
+    setTimeout(function(){d.style.opacity='0';},120);
+    setTimeout(function(){if(d.parentNode)d.remove();},1100);
+  },430);
+}"##
+}
+
 pub fn click_page_js(index: usize) -> String {
+    let cursor = agent_cursor_js();
     format!(
-        r#"(function(){{var els=window.__cariinRefs||[];var el=els[{index}];if(!el)return "missing";if(el.scrollIntoView)el.scrollIntoView({{block:"center"}});el.click();return "ok";}})()"#
+        r#"(function(){{{cursor}
+  var els=window.__cariinRefs||[];
+  var el=els[{index}];
+  if(!el)return "missing";
+  try{{el.scrollIntoView({{block:"center",inline:"center",behavior:"instant"}});}}
+  catch(e){{if(el.scrollIntoView)el.scrollIntoView({{block:"center"}});}}
+  var r=el.getBoundingClientRect();
+  var x=Math.max(0,Math.min(window.innerWidth-4,r.left+r.width/2));
+  var y=Math.max(0,Math.min(window.innerHeight-4,r.top+r.height/2));
+  cariinAgentCursor(x,y,function(){{el.click();}});
+  return "ok";
+}})()"#
+    )
+}
+
+// Cursor overlay for shell UI controls (@e refs): glide to the
+// element whose title or text matches the label. The native side
+// applies the actual intent after the glide, so this only draws.
+pub fn shell_cursor_js(label: &str) -> String {
+    let cursor = agent_cursor_js();
+    let want = json::escape(label);
+    format!(
+        r#"(function(){{{cursor}
+  var want={want};
+  var nodes=document.querySelectorAll('button,.tab-row,.kept-tile,[title]');
+  var found=null;
+  for(var i=0;i<nodes.length;i++){{
+    var n=nodes[i];
+    var title=n.getAttribute('title')||'';
+    var text=(n.textContent||'').replace(/\s+/g,' ').trim();
+    if(title===want||text===want){{found=n;break;}}
+    if(!found&&want&&text.indexOf(want)>=0)found=n;
+  }}
+  if(!found)return "missing";
+  var r=found.getBoundingClientRect();
+  if(r.width===0&&r.height===0)return "missing";
+  var x=Math.max(0,Math.min(window.innerWidth-4,r.left+r.width/2));
+  var y=Math.max(0,Math.min(window.innerHeight-4,r.top+r.height/2));
+  cariinAgentCursor(x,y,null);
+  return "ok";
+}})()"#
     )
 }
 
@@ -131,7 +204,11 @@ pub fn build_refs(s: &AppState) -> Vec<AgentRef> {
         refs.push(AgentRef {
             ref_id: format!("@e{idx}"),
             kind: "tab".into(),
-            label: t.title.clone(),
+            label: if t.agent && !t.title.starts_with("Agent") {
+                format!("Agent: {}", t.title)
+            } else {
+                t.title.clone()
+            },
             id: t.id.clone(),
             url: t.url.clone(),
         });
@@ -203,6 +280,25 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
                 Err(e) => (format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&e)), false),
             }
         }
+        "open-agent" => {
+            if arg.is_empty() {
+                return (r#"{"ok":false,"error":"missing url"}"#.into(), false);
+            }
+            let intent = format!(r#"{{"type":"agent_open","url":{}}}"#, json::escape(arg));
+            match engine::apply_intent(state, &intent) {
+                Ok(()) => {
+                    let tab_id = state.agent_tab().map(|t| t.id.as_str()).unwrap_or("");
+                    (
+                        format!(
+                            r#"{{"ok":true,"agent":true,"label":"Agent","tab_id":{}}}"#,
+                            json::escape(tab_id)
+                        ),
+                        true,
+                    )
+                }
+                Err(e) => (format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&e)), false),
+            }
+        }
         "tabs" => {
             let tabs_json: Vec<String> = state
                 .tabs
@@ -210,11 +306,13 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
                 .filter(|t| t.profile_id == state.active_profile_id)
                 .map(|t| {
                     format!(
-                        r#"{{"id":{},"title":{},"url":{},"active":{}}}"#,
+                        r#"{{"id":{},"title":{},"url":{},"active":{},"agent":{},"label":{}}}"#,
                         json::escape(&t.id),
                         json::escape(&t.title),
                         json::escape(&t.url),
-                        t.id == state.active_tab_id
+                        t.id == state.active_tab_id,
+                        t.agent,
+                        json::escape(if t.agent { "Agent" } else { "" })
                     )
                 })
                 .collect();

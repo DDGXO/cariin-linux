@@ -11,6 +11,9 @@ pub struct TabItem {
     pub blocked_count: u64,
     pub can_back: bool,
     pub can_forward: bool,
+    // True for the single tab owned by the agent socket. Older
+    // stored state has no such field and loads as false.
+    pub agent: bool,
 }
 
 #[derive(Clone, Debug)]

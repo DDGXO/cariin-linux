@@ -110,6 +110,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .tab-row.active { background: var(--surface); border-color: var(--border); font-weight: 600; }
 .tab-row.sleeping { opacity: 0.55; }
 .tab-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-badge { flex: none; background: #f59e0b; color: #1c1005; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; }
 .tab-row button { border: none; background: transparent; padding: 2px; }
 .utility-tray {
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
@@ -340,6 +341,7 @@ function renderSidebar() {
       ${S.tabs.map(t => `
         <div class="tab-row ${t.id===S.active_tab_id?'active':''} ${t.sleeping?'sleeping':''}" onclick="intent({type:'tab_select',id:'${esc(t.id)}'})" oncontextmenu="openTabMenu(event,'${esc(t.id)}')">
           <span>${t.pinned?'*':'o'}</span>
+          ${t.agent?'<span class="agent-badge" title="Agent tab">Agent</span>':""}
           ${!compact ? `
             <span class="tab-title">${esc(t.title)}</span>
             <button title="Pin" onclick="event.stopPropagation();intent({type:'tab_pin',id:'${esc(t.id)}'})"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button>

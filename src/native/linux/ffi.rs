@@ -81,6 +81,7 @@ extern "C" {
     pub(super) fn webkit_uri_request_get_uri(request: *mut c_void) -> *const c_char;
 
     pub(super) fn webkit_javascript_result_get_js_value(js_result: *mut c_void) -> *mut c_void;
+    pub(super) fn webkit_javascript_result_unref(js_result: *mut c_void);
     pub(super) fn jsc_value_to_string(value: *mut c_void) -> *mut c_char;
 
     pub(super) fn webkit_web_view_get_snapshot(

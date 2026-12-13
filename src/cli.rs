@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::json::{self, JsonVal};
 
 pub fn is_cli_command(arg: &str) -> bool {
-    matches!(arg, "ping" | "open" | "snapshot" | "page" | "click" | "tabs" | "eval" | "screenshot" | "watch")
+    matches!(arg, "ping" | "open" | "open-agent" | "snapshot" | "page" | "click" | "tabs" | "eval" | "screenshot" | "watch")
 }
 
 #[cfg(unix)]
@@ -22,7 +22,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn print_usage() {
-    eprintln!("Usage: cariin <ping|open <url>|snapshot|page|click <ref>|tabs|eval <js>|screenshot [path]|watch [url] [--frames N] [--interval secs] [--out folder]>");
+    eprintln!("Usage: cariin <ping|open <url>|open --agent <url>|open-agent <url>|snapshot|page|click <ref>|tabs|eval <js>|screenshot [path]|watch [url] [--frames N] [--interval secs] [--out folder]>");
 }
 
 #[cfg(unix)]
@@ -39,14 +39,30 @@ fn send_command(cmd: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn active_tab() -> Option<(String, String)> {
+fn has_agent_tab() -> bool {
+    let Some(resp) = send_command("tabs") else { return false };
+    let Some(val) = json::parse(&resp) else { return false };
+    let Some(tabs) = val.as_obj().and_then(|o| o.get("tabs")).and_then(JsonVal::as_arr) else {
+        return false;
+    };
+    tabs.iter().any(|t| {
+        t.as_obj()
+            .is_some_and(|o| matches!(o.get("agent"), Some(JsonVal::Bool(true))))
+    })
+}
+
+// The tab a wait should watch: the agent tab for agent work, the
+// user's active tab otherwise.
+#[cfg(unix)]
+fn tracked_tab(agent: bool) -> Option<(String, String)> {
     let resp = send_command("tabs")?;
     let val = json::parse(&resp)?;
     let tabs = val.as_obj()?.get("tabs")?.as_arr()?;
     for t in tabs {
         let o = t.as_obj()?;
+        let is_agent = matches!(o.get("agent"), Some(JsonVal::Bool(true)));
         let active = matches!(o.get("active"), Some(JsonVal::Bool(true)));
-        if active || tabs.len() == 1 {
+        if (agent && is_agent) || (!agent && (active || tabs.len() == 1)) {
             return Some((
                 o.get("url").and_then(JsonVal::as_str).unwrap_or("").into(),
                 o.get("title").and_then(JsonVal::as_str).unwrap_or("").into(),
@@ -57,8 +73,8 @@ fn active_tab() -> Option<(String, String)> {
 }
 
 #[cfg(unix)]
-fn page_items() -> Option<Vec<(String, String, String, String)>> {
-    let resp = send_command("page")?;
+fn page_items(agent: bool) -> Option<Vec<(String, String, String, String)>> {
+    let resp = send_command(if agent { "page agent" } else { "page active" })?;
     let val = json::parse(&resp)?;
     let obj = val.as_obj()?;
     if !matches!(obj.get("ok"), Some(JsonVal::Bool(true))) {
@@ -139,6 +155,7 @@ fn wait_click(
     prev_title: &str,
     prev_sig: &str,
     expected: Option<&str>,
+    agent: bool,
 ) -> Option<(String, String)> {
     let start = std::time::Instant::now();
     let deadline = start + std::time::Duration::from_secs(15);
@@ -147,8 +164,8 @@ fn wait_click(
     let mut stable = 0u32;
     loop {
         let now = std::time::Instant::now();
-        if let Some((url, title)) = active_tab() {
-            let items = page_items();
+        if let Some((url, title)) = tracked_tab(agent) {
+            let items = page_items(agent);
             let sig = items.as_ref().map(|it| items_signature(it)).unwrap_or_default();
             let item_count = items.as_ref().map(|it| it.len()).unwrap_or(0);
             let changed = url != prev_url
@@ -156,7 +173,21 @@ fn wait_click(
                 || sig != prev_sig
                 || (item_count == 0 && !prev_sig.is_empty());
             let navigated = match expected {
-                Some(target) => url == target || url.starts_with(target) || url != prev_url,
+                Some(target) => {
+                    // Reopening the URL already shown (agent tab
+                    // reuse) counts once its page is readable.
+                    let norm = |u: &str| {
+                        u.trim()
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://")
+                            .trim_end_matches('/')
+                            .to_string()
+                    };
+                    url == target
+                        || url.starts_with(target)
+                        || url != prev_url
+                        || norm(&url) == norm(target)
+                }
                 None => changed,
             };
             if navigated {
@@ -179,10 +210,10 @@ fn wait_click(
                 return Some((url, title));
             }
         } else if expected.is_none() && now >= grace {
-            return active_tab();
+            return tracked_tab(agent);
         }
         if now >= deadline {
-            return active_tab();
+            return tracked_tab(agent);
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
@@ -204,9 +235,20 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     }
-    let cmd = match args[0].as_str() {
-        "ping" | "snapshot" | "page" | "tabs" => args[0].clone(),
-        "open" | "click" | "eval" => {
+    // open --agent <url> is the agent-tab form of open.
+    let agent_open = args[0] == "open-agent" || (args[0] == "open" && args.get(1).is_some_and(|a| a == "--agent"));
+    let verb_owned = if agent_open { "open-agent".to_string() } else { args[0].clone() };
+    let verb_args: Vec<String> = if args[0] == "open" && agent_open {
+        let mut v = vec!["open-agent".to_string()];
+        v.extend_from_slice(&args[2.min(args.len())..]);
+        v
+    } else {
+        args.to_vec()
+    };
+    let cmd = match verb_owned.as_str() {
+        "ping" | "snapshot" | "page" | "tabs" => verb_owned.clone(),
+        "open" | "open-agent" | "click" | "eval" => {
+            let args = &verb_args;
             if args.len() < 2 || args[1].trim().is_empty() {
                 print_usage();
                 return 1;
@@ -229,21 +271,25 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let sock_path = data_dir().join("agent.sock");
-    let verb = args[0].as_str();
-    let (prev_url, prev_title) = if matches!(verb, "open" | "click") {
-        active_tab().unwrap_or_default()
+    let verb = verb_owned.as_str();
+    // Page clicks land on the agent tab when one exists; window
+    // clicks and plain open act on the user's active tab.
+    let track_agent = verb == "open-agent"
+        || (verb == "click" && verb_args.get(1).is_some_and(|a| a.starts_with("@p")) && has_agent_tab());
+    let (prev_url, prev_title) = if matches!(verb, "open" | "open-agent" | "click") {
+        tracked_tab(track_agent).unwrap_or_default()
     } else {
         (String::new(), String::new())
     };
-    let prev_items = if verb == "click" {
-        page_items().unwrap_or_default()
+    let prev_items = if matches!(verb, "open" | "open-agent" | "click") {
+        page_items(track_agent).unwrap_or_default()
     } else {
         Vec::new()
     };
     let expected = if verb == "click" {
-        click_expected(&args[1], &prev_url, &prev_items)
-    } else if verb == "open" {
-        Some(args[1].clone())
+        click_expected(&verb_args[1], &prev_url, &prev_items)
+    } else if matches!(verb, "open" | "open-agent") {
+        Some(verb_args[1].clone())
     } else {
         None
     };
@@ -251,7 +297,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("cariin: cannot connect to {}", sock_path.display());
         return 1;
     };
-    if matches!(verb, "open" | "click") {
+    if matches!(verb, "open" | "open-agent" | "click") {
         let ok = json::parse(&resp_owned)
             .and_then(|v| v.as_obj().and_then(|o| o.get("ok").cloned()))
             .map(|v| matches!(v, JsonVal::Bool(true)))
@@ -262,6 +308,7 @@ pub fn run(args: &[String]) -> i32 {
                 &prev_title,
                 &items_signature(&prev_items),
                 expected.as_deref(),
+                track_agent,
             ) {
                 println!(
                     "{{\"ok\":true,\"url\":{},\"title\":{}}}",

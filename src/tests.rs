@@ -212,3 +212,64 @@ fn test_button_intents_roundtrip() {
     // Launcher
     engine::apply_intent(&mut s, r#"{"type":"launcher_toggle"}"#).unwrap();
 }
+
+#[test]
+fn test_agent_tab_open_reuse_and_user_tab_unchanged() {
+    let mut s = AppState::default_new();
+    engine::apply_intent(&mut s, r#"{"type":"navigate","url":"https://user.example/page"}"#).unwrap();
+    let user_id = s.active_tab_id.clone();
+
+    let (resp, changed) = agent::handle_command(&mut s, "open-agent https://agent.example/start");
+    assert!(changed);
+    assert!(resp.contains(r#""agent":true"#), "{resp}");
+    assert!(resp.contains(r#""label":"Agent""#), "{resp}");
+    // User tab stays active and untouched; agent tab is separate
+    // and shown in the split view.
+    assert_eq!(s.active_tab_id, user_id);
+    assert_eq!(s.active_tab().unwrap().url, "https://user.example/page");
+    let agent_id = s.agent_tab().unwrap().id.clone();
+    assert_ne!(agent_id, user_id);
+    assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/start");
+    assert_eq!(s.split_tab_id.as_deref(), Some(agent_id.as_str()));
+    assert_eq!(s.tabs.iter().filter(|t| t.agent).count(), 1);
+
+    // Reuse: a second open-agent navigates the same agent tab.
+    let tab_count = s.tabs.len();
+    let (resp, changed) = agent::handle_command(&mut s, "open-agent https://agent.example/next");
+    assert!(changed);
+    assert!(resp.contains(&agent_id), "{resp}");
+    assert_eq!(s.tabs.len(), tab_count);
+    assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/next");
+    assert_eq!(s.active_tab_id, user_id);
+    assert_eq!(s.active_tab().unwrap().url, "https://user.example/page");
+
+    // tabs output carries the agent flag and label.
+    let (resp, _) = agent::handle_command(&mut s, "tabs");
+    assert!(resp.contains(r#""agent":true,"label":"Agent""#), "{resp}");
+    assert!(resp.contains(r#""agent":false,"label":"""#), "{resp}");
+
+    // Plain open still navigates the user's active tab.
+    let (_, changed) = agent::handle_command(&mut s, "open https://user.example/other");
+    assert!(changed);
+    assert_eq!(s.active_tab().unwrap().url, "https://user.example/other");
+    assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/next");
+}
+
+#[test]
+fn test_agent_cursor_click_js_overlay() {
+    let js = agent::click_page_js(2);
+    assert!(js.contains("cariin-agent-cursor"), "{js}");
+    assert!(js.contains("pointer-events:none"), "{js}");
+    assert!(js.contains(">Agent</span>"), "{js}");
+    assert!(js.contains("#f59e0b"), "{js}");
+    assert!(js.contains("400ms"), "{js}");
+    assert!(js.contains("els[2]"), "{js}");
+    assert!(js.contains("el.click()"), "{js}");
+    // The click fires from the cursor arrival callback, not inline.
+    assert!(js.contains("cariinAgentCursor(x,y,function(){el.click();})"), "{js}");
+
+    let shell_js = agent::shell_cursor_js("Shield");
+    assert!(shell_js.contains("cariin-agent-cursor"), "{shell_js}");
+    assert!(shell_js.contains("pointer-events:none"), "{shell_js}");
+    assert!(shell_js.contains(r#""Shield""#), "{shell_js}");
+}

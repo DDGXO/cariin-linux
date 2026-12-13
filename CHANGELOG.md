@@ -3,6 +3,16 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.3.0] - 2026-12-13
+
+### Added
+- A visible second cursor: when an agent clicks, an amber Agent
+  cursor glides to the target control or page element before the
+  click fires, then fades. It never takes the user's clicks.
+- Agent tab: `open-agent <url>` opens a separate tab labeled
+  Agent beside the user's tab. Agent page, click, eval, and
+  screenshot act on the Agent tab; the user's tab is untouched.
+
 ## [0.2.4] - 2026-12-13
 
 ### Fixed

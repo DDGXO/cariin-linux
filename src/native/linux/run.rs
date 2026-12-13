@@ -17,7 +17,7 @@ use super::ffi::{
     gtk_box_pack_start, gtk_container_add, gtk_init, gtk_main, gtk_main_quit,
     gtk_stack_add_named, gtk_stack_new, gtk_widget_hide, gtk_widget_set_size_request,
     gtk_widget_show_all, gtk_window_new, gtk_window_set_default_size, gtk_window_set_title,
-    jsc_value_to_string,
+    jsc_value_to_string, webkit_javascript_result_get_js_value,
     webkit_navigation_action_get_request, webkit_navigation_policy_decision_get_navigation_action,
     webkit_policy_decision_ignore, webkit_uri_request_get_uri, webkit_web_context_new_ephemeral,
     webkit_web_view_can_go_back, webkit_web_view_can_go_forward,
@@ -29,15 +29,21 @@ use super::ffi::{
     GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
     WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION,
 };
-use super::shell::{cstr, make_ui_wv, NativeShell};
+use super::shell::{cstr, eval_js, make_ui_wv, NativeShell};
 use super::sync::sync_ui;
 
 pub(super) extern "C" fn on_ipc(_manager: *mut c_void, js_result: *mut c_void, user_data: *mut c_void) {
     let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
-    // WebKitGTK 4.1 script-message-received passes a JSCValue
-    // directly; treating it as a WebKitJavascriptResult corrupts it.
+    // WebKitGTK 4.1 script-message-received passes a
+    // WebKitJavascriptResult; unwrap it to the JSCValue first.
+    // Reading it as a JSCValue directly fails the JSC_IS_VALUE
+    // assertion and every UI click dies silently.
     let msg = unsafe {
-        let ptr = jsc_value_to_string(js_result);
+        let value = webkit_javascript_result_get_js_value(js_result);
+        if value.is_null() {
+            return;
+        }
+        let ptr = jsc_value_to_string(value);
         if ptr.is_null() {
             return;
         }
@@ -45,6 +51,9 @@ pub(super) extern "C" fn on_ipc(_manager: *mut c_void, js_result: *mut c_void, u
         g_free(ptr as *mut c_void);
         s
     };
+    if std::env::var_os("CARIIN_DEBUG").is_some() {
+        eprintln!("[dbg] ipc {msg}");
+    }
     let mut shell = cell.borrow_mut();
     let _ = engine::apply_intent(&mut shell.state, &msg);
     sync_ui(&mut shell);
@@ -77,14 +86,50 @@ extern "C" fn on_load_finished(wv: *mut c_void, event: c_int, user_data: *mut c_
 }
 
 
-extern "C" fn on_web_process_terminated(_wv: *mut c_void, reason: c_int, user_data: *mut c_void) {
+// The split view holds the agent tab (or a user split tab): its
+// navigations update that tab, never the user's active tab.
+extern "C" fn on_split_load_finished(wv: *mut c_void, event: c_int, user_data: *mut c_void) {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    unsafe {
+        let uri_ptr = webkit_web_view_get_uri(wv);
+        let title_ptr = webkit_web_view_get_title(wv);
+        let url = if uri_ptr.is_null() { String::new() } else { CStr::from_ptr(uri_ptr).to_string_lossy().to_string() };
+        let title = if title_ptr.is_null() { String::new() } else { CStr::from_ptr(title_ptr).to_string_lossy().to_string() };
+        if std::env::var_os("CARIIN_DEBUG").is_some() { eprintln!("[dbg] split load-changed event={event} uri={url} title={title}"); }
+        if url.contains("://") && url != "about:blank" {
+            // Record before sync so sync does not reload the page
+            // the split view just navigated to on its own.
+            shell.last_split_url = url.clone();
+            let can_back = webkit_web_view_can_go_back(wv) != 0;
+            let can_forward = webkit_web_view_can_go_forward(wv) != 0;
+            if let Some(split_id) = shell.state.split_tab_id.clone() {
+                if let Some(tab) = shell.state.tabs.iter_mut().find(|t| t.id == split_id) {
+                    if tab.url != "cariin://newtab" {
+                        tab.url = url;
+                        if !title.is_empty() { tab.title = title; }
+                    }
+                    tab.can_back = can_back;
+                    tab.can_forward = can_forward;
+                }
+            }
+        }
+    }
+    sync_ui(&mut shell);
+}
+
+extern "C" fn on_web_process_terminated(wv: *mut c_void, reason: c_int, user_data: *mut c_void) {
     eprintln!("[dbg] web-process-terminated reason={reason}");
     // A dead web process must not take the shell down with it: note
     // it, keep the window alive, later agent commands error plainly.
     let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
     let mut shell = cell.borrow_mut();
     shell.state.status_notice = "Web process terminated; reload the page".into();
-    shell.last_loaded_url.clear();
+    if wv == shell.split_wv {
+        shell.last_split_url.clear();
+    } else {
+        shell.last_loaded_url.clear();
+    }
     sync_ui(&mut shell);
 }
 
@@ -148,6 +193,12 @@ struct EvalCtx {
     retried: bool,
 }
 
+struct ShellClickCtx {
+    shell_ptr: *mut c_void,
+    cmd: String,
+    reply: mpsc::Sender<String>,
+}
+
 struct ScreenshotCtx {
     path: String,
     reply: mpsc::Sender<String>,
@@ -178,7 +229,10 @@ fn gerror_message(err: *mut c_void) -> String {
 
 
 // WebKitGTK 4.1 evaluate_javascript_finish returns a JSCValue
-// (transfer full): stringify it, then unref the GObject.
+// directly (transfer full), unlike script-message-received which
+// still passes a WebKitJavascriptResult: stringify the value,
+// then unref it as a GObject. Treating it as a JavascriptResult
+// fails the JSC_IS_VALUE assertion and crashes the shell.
 fn js_result_string(value: *mut c_void) -> Option<String> {
     if value.is_null() {
         return None;
@@ -350,17 +404,78 @@ extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mu
     }
     let status = js_result_string(val).unwrap_or_default();
     if status == "ok" {
-        let _ = ctx.reply.send(r#"{"ok":true}"#.into());
+        // The cursor glide takes about 430ms and the page click
+        // fires at arrival; reply only after that, so callers that
+        // wait on the reply observe the click already done.
+        unsafe {
+            g_timeout_add(500, on_click_reply, Box::into_raw(ctx) as *mut c_void);
+        }
     } else {
         let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
     }
+}
+
+extern "C" fn on_click_reply(user_data: *mut c_void) -> c_int {
+    let ctx = unsafe { Box::from_raw(user_data as *mut PageClickCtx) };
+    let _ = ctx.reply.send(r#"{"ok":true}"#.into());
+    0
+}
+
+// Applies a deferred @e shell click after the agent cursor has
+// glided to the control in the shell UI.
+extern "C" fn on_shell_click_fire(user_data: *mut c_void) -> c_int {
+    let ctx = unsafe { Box::from_raw(user_data as *mut ShellClickCtx) };
+    let cell = unsafe { &*(ctx.shell_ptr as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    let (resp, changed) = agent::handle_command(&mut shell.state, &ctx.cmd);
+    if changed {
+        sync_ui(&mut shell);
+    }
+    let _ = ctx.reply.send(resp);
+    0
+}
+
+// Agent page operations target the agent tab when one exists: the
+// split view beside the user tab, or the primary view when the
+// agent tab itself is active (private profile). Without an agent
+// tab they target the user's active tab, as before.
+fn ensure_agent_visible(shell: &mut NativeShell) {
+    let Some(agent_id) = shell.state.agent_tab().map(|t| t.id.clone()) else {
+        return;
+    };
+    if shell.state.is_private() || shell.state.active_tab_id == agent_id {
+        return;
+    }
+    if shell.state.split_tab_id.as_deref() != Some(agent_id.as_str()) {
+        shell.state.split_tab_id = Some(agent_id);
+        sync_ui(shell);
+    }
+}
+
+fn target_wv(shell: &NativeShell, force_active: bool) -> Option<(*mut c_void, String)> {
+    let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
+    if !force_active {
+        if let Some(agent_tab) = shell.state.agent_tab() {
+            if agent_tab.id == shell.state.active_tab_id {
+                return Some((active_wv, agent_tab.url.clone()));
+            }
+            if !shell.state.is_private()
+                && shell.state.split_tab_id.as_deref() == Some(agent_tab.id.as_str())
+            {
+                return Some((shell.split_wv, agent_tab.url.clone()));
+            }
+            return None;
+        }
+    }
+    let url = shell.state.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+    Some((active_wv, url))
 }
 
 extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
     let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
     let mut requests = Vec::new();
     {
-        let mut shell = cell.borrow_mut();
+        let shell = cell.borrow();
         while let Ok(req) = shell.agent_rx.try_recv() {
             requests.push(req);
         }
@@ -371,19 +486,28 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
     let mut shell = cell.borrow_mut();
     let mut needs_sync = false;
     for req in requests {
-        let trimmed = req.cmd.trim();
-        if trimmed == "page" {
-            let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
-            if shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+        let trimmed = req.cmd.trim().to_string();
+        // Plain page reads the agent tab when one exists; the
+        // explicit forms pin the read to one tab.
+        if trimmed == "page" || trimmed == "page agent" || trimmed == "page active" {
+            let force_active = trimmed == "page active";
+            if !force_active {
+                ensure_agent_visible(&mut shell);
+            }
+            let target = target_wv(&shell, force_active);
+            let Some((target_wv, target_url)) = target else {
+                let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
+                continue;
+            };
+            if shell.state.active_surface != ActiveSurface::Web || target_url.is_empty() || target_url == "cariin://newtab" {
                 let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
                 continue;
             }
-            let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
             let ctx = Box::new(PageEvalCtx { shell_ptr: user_data, reply: req.reply });
             let cs = cstr(agent::PAGE_COLLECT_JS);
             unsafe {
                 webkit_web_view_evaluate_javascript(
-                    active_wv,
+                    target_wv,
                     cs.as_ptr(),
                     -1,
                     std::ptr::null(),
@@ -396,22 +520,25 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
             continue;
         }
         if trimmed == "eval" || trimmed.starts_with("eval ") {
-            let script = trimmed[4..].trim();
+            let script = trimmed[4..].trim().to_string();
             if script.is_empty() {
                 let _ = req.reply.send(r#"{"ok":false,"error":"missing script"}"#.into());
                 continue;
             }
-            let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
-            if shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+            ensure_agent_visible(&mut shell);
+            let Some((target_wv, target_url)) = target_wv(&shell, false) else {
+                let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
+                continue;
+            };
+            if shell.state.active_surface != ActiveSurface::Web || target_url.is_empty() || target_url == "cariin://newtab" {
                 let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
                 continue;
             }
-            let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
-            let ctx = Box::new(EvalCtx { reply: req.reply, script: script.to_string(), retried: false });
-            let cs = cstr(&agent::eval_wrap_js(script));
+            let ctx = Box::new(EvalCtx { reply: req.reply, script: script.clone(), retried: false });
+            let cs = cstr(&agent::eval_wrap_js(&script));
             unsafe {
                 webkit_web_view_evaluate_javascript(
-                    active_wv,
+                    target_wv,
                     cs.as_ptr(),
                     -1,
                     std::ptr::null(),
@@ -429,16 +556,19 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                 let _ = req.reply.send(r#"{"ok":false,"error":"missing path"}"#.into());
                 continue;
             }
-            let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
-            if shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+            ensure_agent_visible(&mut shell);
+            let Some((target_wv, target_url)) = target_wv(&shell, false) else {
+                let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
+                continue;
+            };
+            if shell.state.active_surface != ActiveSurface::Web || target_url.is_empty() || target_url == "cariin://newtab" {
                 let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
                 continue;
             }
-            let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
             let ctx = Box::new(ScreenshotCtx { path, reply: req.reply });
             unsafe {
                 webkit_web_view_get_snapshot(
-                    active_wv,
+                    target_wv,
                     0,
                     0,
                     std::ptr::null_mut(),
@@ -449,21 +579,25 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("click ") {
-            let arg = rest.trim();
+            let arg = rest.trim().to_string();
             if let Some(num_str) = arg.strip_prefix("@p") {
                 let idx = num_str.parse::<usize>().ok().filter(|&n| n >= 1 && n <= shell.page_refs.len());
-                let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
-                if idx.is_none() || shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+                ensure_agent_visible(&mut shell);
+                let target = target_wv(&shell, false);
+                let Some((target_wv, target_url)) = target else {
+                    let _ = req.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
+                    continue;
+                };
+                if idx.is_none() || shell.state.active_surface != ActiveSurface::Web || target_url.is_empty() || target_url == "cariin://newtab" {
                     let _ = req.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
                     continue;
                 }
-                let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
                 let ctx = Box::new(PageClickCtx { reply: req.reply });
                 let js = agent::click_page_js(idx.unwrap() - 1);
                 let cs = cstr(&js);
                 unsafe {
                     webkit_web_view_evaluate_javascript(
-                        active_wv,
+                        target_wv,
                         cs.as_ptr(),
                         -1,
                         std::ptr::null(),
@@ -474,6 +608,38 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                     );
                 }
                 continue;
+            }
+            if arg.starts_with("@e") {
+                // Show the agent cursor gliding to the shell
+                // control first, then apply the click intent.
+                let refs = agent::build_refs(&shell.state);
+                if let Some(target) = refs.into_iter().find(|r| r.ref_id == arg) {
+                    let (shell_wv, label) = match (target.kind.as_str(), target.id.as_str()) {
+                        ("tab", _) | ("essential", _) => (
+                            shell.sidebar_wv,
+                            target.label.strip_prefix("Agent: ").unwrap_or(&target.label).to_string(),
+                        ),
+                        ("button", "shield") => (shell.topbar_wv, "Shield".to_string()),
+                        ("button", "star") => (shell.topbar_wv, "Bookmark".to_string()),
+                        ("button", "note") => (shell.topbar_wv, "Notes".to_string()),
+                        ("button", "ask") => (shell.topbar_wv, target.label.clone()),
+                        ("button", "split") => (shell.topbar_wv, "Split View".to_string()),
+                        ("button", "sidebar") => (shell.sidebar_wv, "Toggle Sidebar".to_string()),
+                        ("button", "browse") => (shell.sidebar_wv, "Browse".to_string()),
+                        ("button", "work") => (shell.sidebar_wv, "Work".to_string()),
+                        _ => (shell.sidebar_wv, target.label.clone()),
+                    };
+                    eval_js(shell_wv, &agent::shell_cursor_js(&label));
+                    let ctx = Box::new(ShellClickCtx {
+                        shell_ptr: user_data,
+                        cmd: req.cmd.clone(),
+                        reply: req.reply,
+                    });
+                    unsafe {
+                        g_timeout_add(460, on_shell_click_fire, Box::into_raw(ctx) as *mut c_void);
+                    }
+                    continue;
+                }
             }
         }
         let (resp, changed) = agent::handle_command(&mut shell.state, &req.cmd);
@@ -551,6 +717,7 @@ pub fn run_native(demo_mode: Option<&str>) {
             last_split_visible: false,
             last_sidebar_mode: -1,
             last_stack_web: false,
+            last_content_visible: true,
             agent_rx,
             page_refs: Vec::new(),
         }));
@@ -584,6 +751,9 @@ pub fn run_native(demo_mode: Option<&str>) {
             g_signal_connect_data(wv, sig_policy.as_ptr(), on_decide_policy as *const c_void, shared_ptr, std::ptr::null(), 0);
             g_signal_connect_data(wv, sig_terminated.as_ptr(), on_web_process_terminated as *const c_void, shared_ptr, std::ptr::null(), 0);
         }
+        g_signal_connect_data(split_wv, sig_load.as_ptr(), on_split_load_finished as *const c_void, shared_ptr, std::ptr::null(), 0);
+        g_signal_connect_data(split_wv, sig_policy.as_ptr(), on_decide_policy as *const c_void, shared_ptr, std::ptr::null(), 0);
+        g_signal_connect_data(split_wv, sig_terminated.as_ptr(), on_web_process_terminated as *const c_void, shared_ptr, std::ptr::null(), 0);
 
         let root_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         let right_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);

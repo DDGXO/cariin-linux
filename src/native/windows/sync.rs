@@ -99,8 +99,15 @@ pub(super) fn layout_webviews(shell: &WinShell) {
         .active_tab()
         .map(|t| t.url.as_str())
         .unwrap_or("cariin://newtab");
+    let split_real = shell
+        .state
+        .split_tab_id
+        .as_ref()
+        .and_then(|id| shell.state.tabs.iter().find(|t| &t.id == id))
+        .is_some_and(|t| t.url != "cariin://newtab");
+    let active_real = active_url != "cariin://newtab";
     let is_real_web =
-        shell.state.active_surface == ActiveSurface::Web && active_url != "cariin://newtab";
+        shell.state.active_surface == ActiveSurface::Web && (active_real || split_real);
 
     let stage_rect = RECT {
         left: right_x,
@@ -110,15 +117,9 @@ pub(super) fn layout_webviews(shell: &WinShell) {
     };
     set_slot_rect(&shell.stage, stage_rect, !is_real_web);
 
-    let has_split = is_real_web
-        && shell
-            .state
-            .split_tab_id
-            .as_ref()
-            .and_then(|id| shell.state.tabs.iter().find(|t| &t.id == id))
-            .is_some_and(|t| t.url != "cariin://newtab");
+    let has_split = is_real_web && split_real;
 
-    let primary_right = if has_split {
+    let primary_right = if has_split && active_real {
         right_x + (mid_right - right_x) / 2
     } else {
         mid_right
@@ -130,8 +131,8 @@ pub(super) fn layout_webviews(shell: &WinShell) {
         bottom: mid_bottom,
     };
     let is_private = shell.state.is_private();
-    set_slot_rect(&shell.content, primary_rect, is_real_web && !is_private);
-    set_slot_rect(&shell.private, primary_rect, is_real_web && is_private);
+    set_slot_rect(&shell.content, primary_rect, is_real_web && active_real && !is_private);
+    set_slot_rect(&shell.private, primary_rect, is_real_web && active_real && is_private);
 
     let split_rect = RECT {
         left: primary_right,
