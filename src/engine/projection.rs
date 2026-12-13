@@ -32,9 +32,10 @@ pub fn project_state_json(s: &AppState) -> String {
     let minis: Vec<String> = s.mini_windows.iter().map(|m| format!("{{\"id\":{},\"title\":{},\"url\":{}}}", json::escape(&m.id), json::escape(&m.title), json::escape(&m.url))).collect();
     let asks: Vec<String> = s.ask_messages.iter().map(|(r, c)| format!("{{\"role\":{},\"content\":{}}}", json::escape(r), json::escape(c))).collect();
     let sets: Vec<String> = s.settings.iter().map(|(k, v)| format!("{}:{}", json::escape(k), json::escape(v))).collect();
+    let vault: Vec<String> = crate::vault::vault_load().iter().map(|e| format!("{{\"name\":{},\"username\":{}}}", json::escape(&e.name), json::escape(&e.username))).collect();
 
     format!(
-        "{{\"mode\":{},\"sidebar_mode\":{},\"sidebar_width\":{},\"active_surface\":{},\"tool_slot\":{},\"active_profile_id\":{},\"active_space_id\":{},\"active_tab_id\":{},\"split_tab_id\":{},\"find_query\":{},\"launcher_open\":{},\"is_private\":{},\"total_blocked\":{},\"focus\":{{\"active\":{},\"duration_mins\":{},\"remaining_secs\":{}}},\"profiles\":[{}],\"spaces\":[{}],\"tabs\":[{}],\"closed_tabs\":[{}],\"kept_sites\":[{}],\"bookmarks\":[{}],\"history\":[{}],\"downloads\":[{}],\"tasks\":[{}],\"notes\":[{}],\"time_entries\":[{}],\"extensions\":[{}],\"work\":{{\"objective\":{},\"status\":{},\"pending_approval\":{},\"steps\":[{}],\"cards\":[{}]}},\"mini_windows\":[{}],\"ask_messages\":[{}],\"settings\":{{{}}},\"status_notice\":{},\"engine_label\":{}}}",
+        "{{\"mode\":{},\"sidebar_mode\":{},\"sidebar_width\":{},\"active_surface\":{},\"tool_slot\":{},\"active_profile_id\":{},\"active_space_id\":{},\"active_tab_id\":{},\"split_tab_id\":{},\"find_query\":{},\"launcher_open\":{},\"is_private\":{},\"total_blocked\":{},\"focus\":{{\"active\":{},\"duration_mins\":{},\"remaining_secs\":{}}},\"profiles\":[{}],\"spaces\":[{}],\"tabs\":[{}],\"closed_tabs\":[{}],\"kept_sites\":[{}],\"bookmarks\":[{}],\"history\":[{}],\"downloads\":[{}],\"tasks\":[{}],\"notes\":[{}],\"time_entries\":[{}],\"extensions\":[{}],\"work\":{{\"objective\":{},\"status\":{},\"pending_approval\":{},\"steps\":[{}],\"cards\":[{}]}},\"mini_windows\":[{}],\"ask_messages\":[{}],\"settings\":{{{}}},\"vault_entries\":[{}],\"settings_section\":{},\"status_notice\":{},\"engine_label\":{}}}",
         json::escape(mode), json::escape(sb_mode), s.sidebar_width, json::escape(surface), json::escape(tool),
         json::escape(&s.active_profile_id), json::escape(&s.active_space_id), json::escape(&s.active_tab_id),
         s.split_tab_id.as_deref().map(json::escape).unwrap_or_else(|| "null".into()),
@@ -44,6 +45,6 @@ pub fn project_state_json(s: &AppState) -> String {
         tasks.join(","), notes.join(","), time_entries.join(","), exts.join(","),
         json::escape(&s.work.objective), json::escape(&s.work.status),
         s.work.pending_approval.as_deref().map(json::escape).unwrap_or_else(|| "null".into()),
-        w_steps.join(","), w_cards.join(","), minis.join(","), asks.join(","), sets.join(","), json::escape(&s.status_notice), json::escape(if cfg!(target_os = "windows") { "WebView2" } else { "WebKitGTK Native" })
+        w_steps.join(","), w_cards.join(","), minis.join(","), asks.join(","), sets.join(","), vault.join(","), json::escape(&s.settings_section), json::escape(&s.status_notice), json::escape(if cfg!(target_os = "windows") { "WebView2" } else { "WebKitGTK Native" })
     )
 }

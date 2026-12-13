@@ -368,6 +368,20 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
 
     match verb {
         "ping" => (r#"{"ok":true}"#.into(), false),
+        "settings" => {
+            let section = if arg.is_empty() { "general" } else { arg };
+            let intent = format!(
+                r#"{{"type":"set_surface","surface":"settings","section":{}}}"#,
+                json::escape(section)
+            );
+            match crate::engine::apply_intent(state, &intent) {
+                Ok(()) => (
+                    format!(r#"{{"ok":true,"surface":"settings","section":{}}}"#, json::escape(section)),
+                    true,
+                ),
+                Err(e) => (format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&e)), false),
+            }
+        }
         // Agent open always lands in the agent tab. There is no
         // agent path that navigates a user tab.
         "open" | "open-agent" => {

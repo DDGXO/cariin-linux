@@ -55,6 +55,7 @@ pub struct AppState {
     pub settings: HashMap<String, String>,
     pub ask_messages: Vec<(String, String)>,
     pub status_notice: String,
+    pub settings_section: String,
     pub clipboard_text: String,
     pub clipboard_seq: u64,
     pub nav_seq: u64,
@@ -78,6 +79,7 @@ impl AppState {
         settings.insert("ai.model".into(), "gpt-4o-mini".into());
         settings.insert("ai.api_key".into(), "".into());
         settings.insert("privacy.blocker".into(), "true".into());
+        settings.insert("agent.cursor".into(), "false".into());
         settings.insert("shortcuts.launcher".into(), "Ctrl+Shift+Space".into());
 
         Self {
@@ -153,6 +155,7 @@ impl AppState {
             settings,
             ask_messages: vec![],
             status_notice: String::new(),
+            settings_section: "general".into(),
             clipboard_text: String::new(),
             clipboard_seq: 0,
             nav_seq: 0,

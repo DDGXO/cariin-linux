@@ -232,6 +232,8 @@ document.addEventListener("click", function(e) {
     tabMenu = null;
     render();
   }
+  // No render otherwise: rebuilding the DOM on every click
+  // drops focus from form inputs before typing starts.
 });
 document.addEventListener("keydown", function(e) {
   if (e.key === "Escape" && tabMenu) {
@@ -263,6 +265,7 @@ function intent(payload) {
 
 window.__cariinUpdate = function(nextState) {
   S = nextState;
+  if (S.settings_section) settingsSection = S.settings_section;
   const t = S.settings["ui.theme"] || "system";
   const dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
@@ -284,6 +287,9 @@ function askLabel() {
 
 function render() {
   if (!S) return;
+  const ae = document.activeElement;
+  const focusKey = ae && ae.name ? ae.name : (ae && ae.id ? ae.id : "");
+  const focusVal = ae && "value" in ae ? ae.value : null;
   const root = document.getElementById("root");
   if (ROLE === "sidebar") root.innerHTML = renderSidebar();
   else if (ROLE === "topbar") root.innerHTML = renderTopbar();
@@ -298,6 +304,13 @@ function render() {
       ov.innerHTML = renderLauncher();
       ov.addEventListener("click", (e) => { if (e.target === ov) intent({type:'launcher_toggle'}); });
       root.appendChild(ov);
+    }
+  }
+  if (focusKey) {
+    const el = root.querySelector('[name="' + focusKey + '"]') || document.getElementById(focusKey);
+    if (el && el !== document.activeElement) {
+      if (focusVal !== null && "value" in el && el.value !== focusVal) el.value = focusVal;
+      el.focus();
     }
   }
 }
@@ -595,7 +608,7 @@ function settingToggle(key, label) {
 }
 
 function renderSettings() {
-  const cats = ["general","appearance","tabs","profiles","search","privacy","features","focus","work","ai","sites","performance","account","about"];
+  const cats = ["general","appearance","tabs","profiles","search","privacy","features","agent","focus","work","ai","sites","performance","account","about"];
   if (!cats.includes(settingsSection)) settingsSection = "general";
   const curSearch = S.settings["search.engine"] || "https://duckduckgo.com/?q=";
   const preset = searchPreset(curSearch);
@@ -667,6 +680,36 @@ function renderSettings() {
         <button onclick="intent({type:'set_surface',surface:'extensions'})">Extensions</button>
         <button onclick="intent({type:'set_surface',surface:'library'})">Library</button>
       </div>`;
+  } else if (settingsSection === "agent") {
+    const cursorOn = S.settings["agent.cursor"] === "true";
+    body = `
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center"><span>Agent Cursor<br><small style="color:var(--muted)">Show the amber Agent cursor gliding to click targets. Off: clicks fire immediately. CLI --cursor / --no-cursor still wins.</small></span><button onclick="intent({type:'setting_set',key:'agent.cursor',value:'${cursorOn ? "false" : "true"}'})">${cursorOn ? "On" : "Off"}</button></div>
+      <div class="card">
+        <strong>Vault</strong><br>
+        <small style="color:var(--muted)">Same vault as cariin-cli: ~/.dgxo/cariin/vault.json. Passwords are never shown here.</small>
+        ${(S.vault_entries||[]).map(e => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid var(--border)"><span><strong>${esc(e.name)}</strong><br><small>${esc(e.username)}</small></span><button onclick="intent({type:'vault_remove',name:'${esc(e.name)}'})">Remove</button></div>`).join("") || '<div style="padding:6px 0">Vault is empty.</div>'}
+        <form style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px" onsubmit="event.preventDefault();intent({type:'vault_add',name:this.n.value,username:this.u.value,password:this.p.value});this.p.value=''">
+          <input name="n" placeholder="Name (e.g. github)" required />
+          <input name="u" placeholder="Username" required />
+          <input name="p" type="password" placeholder="Password" required />
+          <button class="primary" type="submit">Add to Vault</button>
+        </form>
+      </div>
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span><strong>Record</strong><br><small style="color:var(--muted)">Capture this window into ~/.dgxo/cariin/recording.mp4 (same as cariin-cli record).</small></span>
+        <span><input id="record-seconds" type="number" value="10" min="1" max="600" style="width:70px" /> seconds
+        <button class="primary" onclick="intent({type:'record_start',seconds:parseInt(document.getElementById('record-seconds').value)||10})">Record</button></span>
+      </div>
+      <div class="card">
+        <strong>Monitor</strong><br>
+        <small style="color:var(--muted)">Watch a page for changes (same as cariin-cli monitor). Output: ~/.dgxo/cariin/last-monitor.log</small>
+        <form style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px" onsubmit="event.preventDefault();intent({type:'monitor_start',url:this.url.value,interval:parseInt(this.interval.value)||10,count:parseInt(this.count.value)||6})">
+          <input name="url" style="flex:1;min-width:220px" placeholder="https://example.com" required />
+          <input name="interval" type="number" value="10" min="1" style="width:70px" title="Interval seconds" />
+          <input name="count" type="number" value="6" min="1" style="width:70px" title="Checks" />
+          <button class="primary" type="submit">Monitor</button>
+        </form>
+      </div>`;
   } else if (settingsSection === "focus") {
     body = `
       <div class="card">
@@ -716,8 +759,8 @@ function renderSettings() {
   }
   return `<div class="settings-wrap">
     <div class="settings-nav">
-      <input placeholder="Search settings" value="${esc(settingsSearch)}" oninput="settingsSearch=this.value;render()" />
-      ${cats.filter(c => c.includes(settingsSearch.toLowerCase())).map(c => `<button class="${settingsSection===c?'primary':''}" onclick="settingsSection='${c}';render()">${c.toUpperCase()}</button>`).join("")}
+      <input name="settings-search" placeholder="Search settings" value="${esc(settingsSearch)}" oninput="settingsSearch=this.value;render()" />
+      ${cats.filter(c => c.includes(settingsSearch.toLowerCase())).map(c => `<button class="${settingsSection===c?'primary':''}" onclick="settingsSection='${c}';intent({type:'set_surface',surface:'settings',section:'${c}'});render()">${c.toUpperCase()}</button>`).join("")}
     </div>
     <div class="settings-body">
       <h2>Settings: ${esc(settingsSection.toUpperCase())}</h2><br>

@@ -580,9 +580,13 @@ fn ensure_agent_visible(shell: &mut NativeShell) {
     let Some(agent_id) = shell.state.agent_tab().map(|t| t.id.clone()) else {
         return;
     };
-    if shell.state.active_tab_id == agent_id && shell.state.split_tab_id.is_none() {
+    if shell.state.active_tab_id == agent_id
+        && shell.state.split_tab_id.is_none()
+        && shell.state.active_surface == ActiveSurface::Web
+    {
         return;
     }
+    shell.state.active_surface = ActiveSurface::Web;
     // Bring the agent tab to the front alone so the user can
     // actually see the agent cursor glide and click. The user
     // tabs stay in the sidebar, never beside it in a split pane.
@@ -704,7 +708,15 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("click ") {
-            let (arg_ref, show_cursor, trusted) = agent::parse_click_arg(rest.trim());
+            let (arg_ref, parsed_cursor, trusted) = agent::parse_click_arg(rest.trim());
+            // No explicit --cursor/--no-cursor from the CLI:
+            // the Settings toggle (agent.cursor) decides.
+            let show_cursor = if rest.contains("--cursor") || rest.contains("--no-cursor") {
+                parsed_cursor
+            } else {
+                parsed_cursor
+                    || shell.state.settings.get("agent.cursor").map(String::as_str) == Some("true")
+            };
             let arg = arg_ref.to_string();
             if let Some(num_str) = arg.strip_prefix("@p") {
                 let idx = num_str.parse::<usize>().ok().filter(|&n| n >= 1 && n <= shell.page_refs.len());

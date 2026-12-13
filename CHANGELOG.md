@@ -3,6 +3,25 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.3.5] - 2026-12-13
+
+### Added
+- Settings gains an Agent section matching the CLI: Vault
+  entries from `~/.dgxo/cariin/vault.json` with add/remove
+  (passwords are never shown), Record and Monitor buttons
+  running the same cariin-cli commands, and an Agent Cursor
+  toggle. CLI `--cursor` / `--no-cursor` still win over the
+  toggle. The agent socket gains `settings [section]`.
+- Trusted agent clicks only send native mouse events inside
+  the webview; the user's real pointer is never moved.
+
+### Fixed
+- Settings section stays in sync when opened from the agent
+  socket or the settings navigation.
+- Agent page operations bring the agent tab forward even
+  while Settings is open, so Record captures real frames.
+- Form focus and typed values survive UI re-renders.
+
 ## [0.3.4] - 2026-12-13
 
 ### Fixed

@@ -95,6 +95,10 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
             }
         }
         "set_surface" => {
+            let section = str_arg("section");
+            if !section.is_empty() {
+                state.settings_section = section;
+            }
             state.active_surface = match str_arg("surface").as_str() {
                 "settings" => ActiveSurface::Settings,
                 "library" => ActiveSurface::Library,
@@ -722,6 +726,50 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                 state.nav_seq += 1;
             }
         }
+        "vault_add" => {
+            let name = str_arg("name");
+            let username = str_arg("username");
+            let password = str_arg("password");
+            if name.trim().is_empty() || username.trim().is_empty() || password.is_empty() {
+                state.status_notice = "Vault: name, username, and password are required".into();
+            } else {
+                match crate::vault::vault_add(name.trim(), username.trim(), &password) {
+                    Ok(()) => state.status_notice = format!("Vault entry saved: {}", name.trim()),
+                    Err(e) => state.status_notice = format!("Vault error: {e}"),
+                }
+            }
+        }
+        "vault_remove" => {
+            let name = str_arg("name");
+            state.status_notice = if crate::vault::vault_remove(&name) {
+                format!("Vault entry removed: {name}")
+            } else {
+                format!("Vault entry not found: {name}")
+            };
+        }
+        "record_start" => {
+            let seconds = obj.get("seconds").and_then(JsonVal::as_u64).unwrap_or(10).clamp(1, 600);
+            state.status_notice = spawn_cli_job("record", vec![
+                "record".into(),
+                "--seconds".into(), seconds.to_string(),
+                "--interval".into(), "1".into(),
+                "--out".into(), job_out_path("recording.mp4"),
+            ]);
+        }
+        "monitor_start" => {
+            let url = str_arg("url");
+            let interval = obj.get("interval").and_then(JsonVal::as_u64).unwrap_or(10).clamp(1, 3600);
+            let count = obj.get("count").and_then(JsonVal::as_u64).unwrap_or(6).clamp(1, 1000);
+            if url.trim().is_empty() {
+                state.status_notice = "Monitor: URL is required".into();
+            } else {
+                state.status_notice = spawn_cli_job("monitor", vec![
+                    "monitor".into(), url.trim().to_string(),
+                    "--interval".into(), interval.to_string(),
+                    "--count".into(), count.to_string(),
+                ]);
+            }
+        }
         "setting_set" => {
             let key = str_arg("key");
             let val = str_arg("value");
@@ -744,4 +792,47 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
         let _ = store::save_state(state);
     }
     Ok(())
+}
+
+// Record and Monitor run the same cariin-cli commands the agent
+// uses, in a background thread so the GUI stays responsive.
+// Output lands in ~/.dgxo/cariin/last-<job>.log.
+fn job_out_path(name: &str) -> String {
+    crate::vault::vault_dir().join(name).to_string_lossy().into_owned()
+}
+
+fn cli_binary() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("cariin-cli");
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    crate::vault::vault_dir().join("bin/cariin-cli")
+}
+
+fn spawn_cli_job(label: &str, args: Vec<String>) -> String {
+    let bin = cli_binary();
+    if !bin.exists() {
+        return format!("{label}: cariin-cli not found at {}", bin.display());
+    }
+    let log_path = crate::vault::vault_dir().join(format!("last-{label}.log"));
+    let label_owned = label.to_string();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new(&bin).args(&args).output();
+        let body = match out {
+            Ok(o) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => format!("failed to run {}: {e}\n", bin.display()),
+        };
+        let _ = std::fs::create_dir_all(crate::vault::vault_dir());
+        let _ = std::fs::write(&log_path, body);
+        let _ = label_owned;
+    });
+    format!("{label} started, output in ~/.dgxo/cariin/last-{label}.log")
 }

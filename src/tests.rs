@@ -293,3 +293,30 @@ fn test_agent_cursor_click_js_overlay() {
     assert!(shell_js.contains("pointer-events:none"), "{shell_js}");
     assert!(shell_js.contains(r#""Shield""#), "{shell_js}");
 }
+
+#[test]
+fn test_agent_panel_vault_record_monitor_cursor() {
+    let dir = std::env::temp_dir().join(format!("cariin-vault-test-{}", std::process::id()));
+    std::env::set_var("CARIIN_VAULT_DIR", &dir);
+    let mut s = AppState::default_new();
+    engine::apply_intent(&mut s, r#"{"type":"set_surface","surface":"settings","section":"agent"}"#).unwrap();
+    assert_eq!(s.active_surface, ActiveSurface::Settings);
+    assert_eq!(s.settings_section, "agent");
+    engine::apply_intent(&mut s, r#"{"type":"vault_add","name":"guitest","username":"guiuser","password":"guipass123"}"#).unwrap();
+    assert!(s.status_notice.contains("Vault entry saved"), "{}", s.status_notice);
+    let entries = vault::vault_load();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "guitest");
+    assert_eq!(entries[0].username, "guiuser");
+    let projected = engine::project_state_json(&s);
+    assert!(projected.contains("guitest"), "{projected}");
+    assert!(!projected.contains("guipass123"), "password leaked into projection");
+    engine::apply_intent(&mut s, r#"{"type":"vault_remove","name":"guitest"}"#).unwrap();
+    assert!(vault::vault_load().is_empty());
+    engine::apply_intent(&mut s, r#"{"type":"setting_set","key":"agent.cursor","value":"true"}"#).unwrap();
+    assert_eq!(s.settings.get("agent.cursor").map(String::as_str), Some("true"));
+    engine::apply_intent(&mut s, r#"{"type":"monitor_start","url":""}"#).unwrap();
+    assert!(s.status_notice.contains("URL is required"));
+    std::env::remove_var("CARIIN_VAULT_DIR");
+    let _ = std::fs::remove_dir_all(&dir);
+}

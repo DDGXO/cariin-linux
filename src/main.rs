@@ -7,6 +7,7 @@ mod model;
 mod native;
 mod net;
 mod store;
+mod vault;
 
 fn main() {
     // Media playback segfaults with the DMA-BUF renderer disabled on
