@@ -3,6 +3,13 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.0.7] - 2026-12-13
+
+### Fixed
+- Built-in agent client click waits for the destination page to load
+  before returning its URL and title. Clicks that do not navigate
+  return after a short grace period.
+
 ## [0.0.6] - 2026-12-13
 
 ### Fixed
