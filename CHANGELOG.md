@@ -3,6 +3,11 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.0.6] - 2026-12-13
+
+### Fixed
+- Page collection for agents includes text and images with stable @p refs.
+
 ## [0.0.5] - 2026-12-13
 
 ### Fixed

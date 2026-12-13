@@ -27,7 +27,7 @@ pub const PAGE_COLLECT_JS: &str = r#"(function(){
     var r=el.getBoundingClientRect();
     return r.width>0&&r.height>0;
   }
-  var sel='h1,h2,h3,a,button,input,textarea,select,[role="button"]';
+  var sel='h1,h2,h3,p,li,a,button,input,textarea,select,img,[role="button"]';
   var nodes=document.querySelectorAll(sel);
   var refs=[],items=[];
   for(var i=0;i<nodes.length;i++){
@@ -37,12 +37,14 @@ pub const PAGE_COLLECT_JS: &str = r#"(function(){
     var kind='button';
     var href='';
     if(tag==='H1'||tag==='H2'||tag==='H3'){kind='heading';}
+    else if(tag==='P'||tag==='LI'){kind='text';}
+    else if(tag==='IMG'){kind='image';href=el.currentSrc||el.src||'';}
     else if(tag==='A'){kind='link';href=el.href||'';}
     else if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'){kind='input';}
-    var txt=(el.innerText||el.value||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('title')||'').replace(/\s+/g,' ').trim();
+    var txt=(el.innerText||el.value||el.getAttribute('alt')||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('title')||'').replace(/\s+/g,' ').trim();
     if(!txt&&kind==='input')txt=el.getAttribute('type')||'input';
     if(!txt)continue;
-    if(txt.length>80)txt=txt.slice(0,80);
+    if(txt.length>300)txt=txt.slice(0,300);
     refs.push(el);
     items.push({kind:kind,label:txt,href:href});
   }
@@ -58,7 +60,7 @@ pub fn parse_page_items(raw_json: &str) -> Result<Vec<PageItem>, String> {
         let Some(o) = item.as_obj() else { continue };
         let kind = o.get("kind").and_then(JsonVal::as_str).unwrap_or("button").to_string();
         let label_raw = o.get("label").and_then(JsonVal::as_str).unwrap_or("");
-        let label: String = label_raw.chars().take(80).collect();
+        let label: String = label_raw.chars().take(300).collect();
         let href = o.get("href").and_then(JsonVal::as_str).unwrap_or("").to_string();
         items.push(PageItem {
             ref_id: format!("@p{}", i + 1),
