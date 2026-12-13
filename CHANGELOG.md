@@ -3,6 +3,12 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.2.0] - 2026-12-13
+
+### Added
+- Built-in client accepts `watch`, delegating frame capture and
+  transcript handling to cariin-cli.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

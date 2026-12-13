@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::json::{self, JsonVal};
 
 pub fn is_cli_command(arg: &str) -> bool {
-    matches!(arg, "ping" | "open" | "snapshot" | "page" | "click" | "tabs" | "eval" | "screenshot")
+    matches!(arg, "ping" | "open" | "snapshot" | "page" | "click" | "tabs" | "eval" | "screenshot" | "watch")
 }
 
 #[cfg(unix)]
@@ -22,7 +22,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn print_usage() {
-    eprintln!("Usage: cariin <ping|open <url>|snapshot|page|click <ref>|tabs|eval <js>|screenshot [path]>");
+    eprintln!("Usage: cariin <ping|open <url>|snapshot|page|click <ref>|tabs|eval <js>|screenshot [path]|watch [url] [--frames N] [--interval secs] [--out folder]>");
 }
 
 #[cfg(unix)]
@@ -193,6 +193,16 @@ pub fn run(args: &[String]) -> i32 {
     if args.is_empty() {
         print_usage();
         return 1;
+    }
+    if args[0] == "watch" {
+        // Frame capture and transcript logic lives in cariin-cli.
+        match std::process::Command::new("cariin-cli").args(args).status() {
+            Ok(status) => return status.code().unwrap_or(1),
+            Err(_) => {
+                eprintln!("cariin: watch needs cariin-cli in PATH");
+                return 1;
+            }
+        }
     }
     let cmd = match args[0].as_str() {
         "ping" | "snapshot" | "page" | "tabs" => args[0].clone(),
