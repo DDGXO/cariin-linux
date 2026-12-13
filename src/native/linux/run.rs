@@ -404,11 +404,11 @@ extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mu
     }
     let status = js_result_string(val).unwrap_or_default();
     if status == "ok" {
-        // The cursor glide takes about 430ms and the page click
+        // The cursor glide takes about 1.45s and the page click
         // fires at arrival; reply only after that, so callers that
         // wait on the reply observe the click already done.
         unsafe {
-            g_timeout_add(500, on_click_reply, Box::into_raw(ctx) as *mut c_void);
+            g_timeout_add(1600, on_click_reply, Box::into_raw(ctx) as *mut c_void);
         }
     } else {
         let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
@@ -446,10 +446,13 @@ fn ensure_agent_visible(shell: &mut NativeShell) {
     if shell.state.is_private() || shell.state.active_tab_id == agent_id {
         return;
     }
-    if shell.state.split_tab_id.as_deref() != Some(agent_id.as_str()) {
-        shell.state.split_tab_id = Some(agent_id);
-        sync_ui(shell);
-    }
+    // Bring the agent tab to the front so the user can actually
+    // see the agent cursor glide and click; the split pane can be
+    // squeezed to zero width in a narrow tiled window. The user
+    // tab itself is untouched and one click away in the sidebar.
+    shell.state.split_tab_id = Some(agent_id.clone());
+    shell.state.active_tab_id = agent_id;
+    sync_ui(shell);
 }
 
 fn target_wv(shell: &NativeShell, force_active: bool) -> Option<(*mut c_void, String)> {
@@ -636,7 +639,7 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                         reply: req.reply,
                     });
                     unsafe {
-                        g_timeout_add(460, on_shell_click_fire, Box::into_raw(ctx) as *mut c_void);
+                        g_timeout_add(1500, on_shell_click_fire, Box::into_raw(ctx) as *mut c_void);
                     }
                     continue;
                 }

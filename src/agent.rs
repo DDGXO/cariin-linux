@@ -106,7 +106,7 @@ pub fn eval_wrap_js_fallback(script: &str) -> String {
 
 // Shared agent cursor overlay: a fixed amber arrow with an Agent
 // label that glides from its previous position to the target point
-// over about 400ms, fires the callback at arrival, stays briefly,
+// over about 1.4 seconds, fires the callback at arrival, stays briefly,
 // then fades out. pointer-events is none, so it never steals the
 // user's own clicks.
 fn agent_cursor_js() -> &'static str {
@@ -117,8 +117,8 @@ fn agent_cursor_js() -> &'static str {
   var d=document.createElement('div');
   d.id='cariin-agent-cursor';
   d.setAttribute('aria-hidden','true');
-  d.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;opacity:0;transform:translate('+prev.x+'px,'+prev.y+'px);transition:transform 400ms cubic-bezier(.22,.61,.36,1),opacity 120ms linear;will-change:transform,opacity;';
-  d.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#f59e0b" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/></svg><span style="position:absolute;left:16px;top:14px;background:#f59e0b;color:#1c1005;font:600 11px system-ui,sans-serif;padding:1px 6px;border-radius:999px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35)">Agent</span>';
+  d.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;opacity:0;transform:translate('+prev.x+'px,'+prev.y+'px);transition:transform 1400ms cubic-bezier(.22,.61,.36,1),opacity 120ms linear;will-change:transform,opacity;';
+  d.innerHTML='<svg width="52" height="52" viewBox="0 0 24 24" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#f59e0b" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/></svg><span style="position:absolute;left:36px;top:34px;background:#f59e0b;color:#1c1005;font:700 15px system-ui,sans-serif;padding:3px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35)">Agent</span>';
   (document.body||document.documentElement).appendChild(d);
   window.__cariinAgentCursorPos={x:tx,y:ty};
   // Force a reflow so the transition starts from the previous
@@ -127,12 +127,12 @@ fn agent_cursor_js() -> &'static str {
   d.style.opacity='1';
   d.style.transform='translate('+tx+'px,'+ty+'px)';
   setTimeout(function(){
-    d.style.transition='transform 90ms ease-out,opacity 300ms linear 550ms';
+    d.style.transition='transform 90ms ease-out,opacity 400ms linear 900ms';
     d.style.transform='translate('+tx+'px,'+ty+'px) scale(.82)';
     if(done)done();
     setTimeout(function(){d.style.opacity='0';},120);
-    setTimeout(function(){if(d.parentNode)d.remove();},1100);
-  },430);
+    setTimeout(function(){if(d.parentNode)d.remove();},2100);
+  },1450);
 }"##
 }
 

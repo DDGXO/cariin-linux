@@ -3,6 +3,14 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.3.1] - 2026-12-13
+
+### Fixed
+- The agent cursor is now a large amber arrow with an Agent label
+  that glides for about 1.4 seconds, and the Agent tab comes to
+  the front when the agent works so the cursor is actually
+  visible instead of hidden behind the user's tab.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
