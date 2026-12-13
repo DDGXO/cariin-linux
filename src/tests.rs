@@ -259,7 +259,7 @@ fn test_agent_tab_open_reuse_and_user_tab_unchanged() {
 
 #[test]
 fn test_agent_cursor_click_js_overlay() {
-    let js = agent::click_page_js(2);
+    let js = agent::click_page_js(2, true);
     assert!(js.contains("cariin-agent-cursor"), "{js}");
     assert!(js.contains("pointer-events:none"), "{js}");
     assert!(js.contains("tag.textContent='Agent'"), "{js}");
@@ -270,6 +270,23 @@ fn test_agent_cursor_click_js_overlay() {
     assert!(js.contains("el.click()"), "{js}");
     // The click fires from the cursor arrival callback, not inline.
     assert!(js.contains("cariinAgentCursor(x,y,function(){el.click();})"), "{js}");
+
+    // Default click has no cursor overlay and no glide delay.
+    let plain = agent::click_page_js(2, false);
+    assert!(!plain.contains("cariin-agent-cursor"), "{plain}");
+    assert!(plain.contains("el.click()"), "{plain}");
+    let (r, c, t) = agent::parse_click_arg("@p3");
+    assert_eq!(r, "@p3");
+    assert!(!c || agent::agent_cursor_env());
+    assert!(t, "trusted native click is the default");
+    let (r, c, t) = agent::parse_click_arg("--cursor @p3");
+    assert_eq!((r, c, t), ("@p3", true, true));
+    let (r, c, t) = agent::parse_click_arg("--no-cursor --no-trusted @e2");
+    assert_eq!((r, c, t), ("@e2", false, false));
+    let probe = agent::click_probe_js(4, false);
+    assert!(probe.contains("els[4]"), "{probe}");
+    assert!(probe.contains("getBoundingClientRect"), "{probe}");
+    assert!(!probe.contains("el.click()"), "probe must not DOM-click: {probe}");
 
     let shell_js = agent::shell_cursor_js("Shield");
     assert!(shell_js.contains("cariin-agent-cursor"), "{shell_js}");

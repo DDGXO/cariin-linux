@@ -13,8 +13,11 @@ use crate::store;
 use super::ffi::{
     cairo_image_surface_get_height, cairo_image_surface_get_width, cairo_surface_destroy,
     cairo_surface_write_to_png, g_error_free, g_free, g_object_unref, g_signal_connect_data,
-    g_timeout_add, gtk_box_new,
-    gtk_box_pack_start, gtk_container_add, gtk_init, gtk_main, gtk_main_quit,
+    g_object_ref, g_timeout_add, gtk_box_new,
+    gdk_display_get_default, gdk_display_get_default_seat, gdk_event_free, gdk_event_new,
+    gdk_seat_get_pointer, gdk_window_get_origin, gtk_box_pack_start, gtk_container_add,
+    gtk_init, gtk_main, gtk_main_quit, gtk_widget_event, gtk_widget_get_scale_factor,
+    gtk_widget_get_window, gtk_widget_grab_focus,
     gtk_stack_add_named, gtk_stack_new, gtk_widget_hide, gtk_widget_set_size_request,
     gtk_widget_show_all, gtk_window_new, gtk_window_set_default_size, gtk_window_set_title,
     jsc_value_to_string, webkit_javascript_result_get_js_value,
@@ -185,6 +188,12 @@ struct PageEvalCtx {
 
 struct PageClickCtx {
     reply: mpsc::Sender<String>,
+    cursor: bool,
+    trusted: bool,
+    wv: usize,
+    index: usize,
+    x: f64,
+    y: f64,
 }
 
 struct EvalCtx {
@@ -386,8 +395,124 @@ extern "C" fn on_page_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut
     }
 }
 
+// GdkEventType values (gdktypes.h).
+const GDK_MOTION_NOTIFY: c_int = 3;
+const GDK_BUTTON_PRESS: c_int = 4;
+const GDK_BUTTON_RELEASE: c_int = 7;
+const GDK_BUTTON1_MASK: u32 = 1 << 8;
+
+#[repr(C)]
+struct GdkEventButton {
+    event_type: c_int,
+    window: *mut c_void,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    axes: *mut f64,
+    state: u32,
+    button: u32,
+    device: *mut c_void,
+    x_root: f64,
+    y_root: f64,
+}
+
+#[repr(C)]
+struct GdkEventMotion {
+    event_type: c_int,
+    window: *mut c_void,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    axes: *mut f64,
+    state: u32,
+    is_hint: i16,
+    device: *mut c_void,
+    x_root: f64,
+    y_root: f64,
+}
+
+// Send a real native mouse press/release into the webview at
+// viewport point (x, y). The page receives these as trusted
+// input (event.isTrusted === true), unlike el.click() from
+// script, which strict players reject for ad Skip buttons.
+// Returns true when GTK handled at least the press.
+fn fire_trusted_click(wv: *mut c_void, x: f64, y: f64) -> bool {
+    unsafe {
+        let window = gtk_widget_get_window(wv);
+        if window.is_null() {
+            return false;
+        }
+        let scale = gtk_widget_get_scale_factor(wv).max(1) as f64;
+        let (x, y) = (x * scale, y * scale);
+        let display = gdk_display_get_default();
+        let seat = if display.is_null() { std::ptr::null_mut() } else { gdk_display_get_default_seat(display) };
+        let device = if seat.is_null() { std::ptr::null_mut() } else { gdk_seat_get_pointer(seat) };
+        let (mut ox, mut oy) = (0 as c_int, 0 as c_int);
+        gdk_window_get_origin(window, &mut ox, &mut oy);
+        gtk_widget_grab_focus(wv);
+
+        let motion = gdk_event_new(GDK_MOTION_NOTIFY);
+        if !motion.is_null() {
+            let ev = &mut *(motion as *mut GdkEventMotion);
+            // gdk_event_free unrefs window and device, so the
+            // event must own its own references.
+            ev.window = g_object_ref(window);
+            ev.send_event = 0;
+            ev.time = 0;
+            ev.x = x;
+            ev.y = y;
+            ev.state = 0;
+            ev.is_hint = 0;
+            ev.device = if device.is_null() { device } else { g_object_ref(device) };
+            ev.x_root = ox as f64 + x;
+            ev.y_root = oy as f64 + y;
+            gtk_widget_event(wv, motion);
+            gdk_event_free(motion);
+        }
+
+        let mut handled = false;
+        for (kind, state) in [(GDK_BUTTON_PRESS, 0u32), (GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK)] {
+            let event = gdk_event_new(kind);
+            if event.is_null() {
+                continue;
+            }
+            let ev = &mut *(event as *mut GdkEventButton);
+            ev.window = g_object_ref(window);
+            ev.send_event = 0;
+            ev.time = 0;
+            ev.x = x;
+            ev.y = y;
+            ev.state = state;
+            ev.button = 1;
+            ev.device = if device.is_null() { device } else { g_object_ref(device) };
+            ev.x_root = ox as f64 + x;
+            ev.y_root = oy as f64 + y;
+            if gtk_widget_event(wv, event) != 0 && kind == GDK_BUTTON_PRESS {
+                handled = true;
+            }
+            gdk_event_free(event);
+        }
+        handled
+    }
+}
+
+// Fire the click the probe located: trusted native events by
+// default, plain DOM click only when asked (--no-trusted) or
+// when the native path fails. The reply says which path ran.
+fn fire_page_click(ctx: PageClickCtx) {
+    let wv = ctx.wv as *mut c_void;
+    if ctx.trusted && fire_trusted_click(wv, ctx.x, ctx.y) {
+        let _ = ctx.reply.send(r#"{"ok":true,"trusted":true,"via":"gdk-event"}"#.into());
+        return;
+    }
+    eval_js(wv, &agent::click_page_js(ctx.index, false));
+    let _ = ctx.reply.send(r#"{"ok":true,"trusted":false,"via":"dom-click"}"#.into());
+}
+
 extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
-    let ctx = unsafe { Box::from_raw(user_data as *mut PageClickCtx) };
+    let mut ctx = unsafe { Box::from_raw(user_data as *mut PageClickCtx) };
     let mut err: *mut c_void = std::ptr::null_mut();
     let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
     if !err.is_null() {
@@ -403,21 +528,34 @@ extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mu
         return;
     }
     let status = js_result_string(val).unwrap_or_default();
-    if status == "ok" {
-        // The cursor glide takes about 1.45s and the page click
-        // fires at arrival; reply only after that, so callers that
-        // wait on the reply observe the click already done.
+    let mut parts = status.split(',');
+    let coords = match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) => match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+            (Ok(x), Ok(y)) => Some((x, y)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((x, y)) = coords else {
+        let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
+        return;
+    };
+    ctx.x = x;
+    ctx.y = y;
+    if ctx.cursor {
+        // The cursor glide takes about 1.45s; fire the click at
+        // arrival so callers observe it already done.
         unsafe {
             g_timeout_add(1600, on_click_reply, Box::into_raw(ctx) as *mut c_void);
         }
     } else {
-        let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
+        fire_page_click(*ctx);
     }
 }
 
 extern "C" fn on_click_reply(user_data: *mut c_void) -> c_int {
     let ctx = unsafe { Box::from_raw(user_data as *mut PageClickCtx) };
-    let _ = ctx.reply.send(r#"{"ok":true}"#.into());
+    fire_page_click(*ctx);
     0
 }
 
@@ -566,7 +704,8 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("click ") {
-            let arg = rest.trim().to_string();
+            let (arg_ref, show_cursor, trusted) = agent::parse_click_arg(rest.trim());
+            let arg = arg_ref.to_string();
             if let Some(num_str) = arg.strip_prefix("@p") {
                 let idx = num_str.parse::<usize>().ok().filter(|&n| n >= 1 && n <= shell.page_refs.len());
                 ensure_agent_visible(&mut shell);
@@ -579,8 +718,16 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                     let _ = req.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
                     continue;
                 }
-                let ctx = Box::new(PageClickCtx { reply: req.reply });
-                let js = agent::click_page_js(idx.unwrap() - 1);
+                let ctx = Box::new(PageClickCtx {
+                    reply: req.reply,
+                    cursor: show_cursor,
+                    trusted,
+                    wv: target_wv as usize,
+                    index: idx.unwrap() - 1,
+                    x: 0.0,
+                    y: 0.0,
+                });
+                let js = agent::click_probe_js(idx.unwrap() - 1, show_cursor);
                 let cs = cstr(&js);
                 unsafe {
                     webkit_web_view_evaluate_javascript(
@@ -616,14 +763,25 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                         ("button", "work") => (shell.sidebar_wv, "Work".to_string()),
                         _ => (shell.sidebar_wv, target.label.clone()),
                     };
-                    eval_js(shell_wv, &agent::shell_cursor_js(&label));
-                    let ctx = Box::new(ShellClickCtx {
-                        shell_ptr: user_data,
-                        cmd: req.cmd.clone(),
-                        reply: req.reply,
-                    });
-                    unsafe {
-                        g_timeout_add(1500, on_shell_click_fire, Box::into_raw(ctx) as *mut c_void);
+                    if show_cursor {
+                        eval_js(shell_wv, &agent::shell_cursor_js(&label));
+                        let ctx = Box::new(ShellClickCtx {
+                            shell_ptr: user_data,
+                            cmd: req.cmd.clone(),
+                            reply: req.reply,
+                        });
+                        unsafe {
+                            g_timeout_add(1500, on_shell_click_fire, Box::into_raw(ctx) as *mut c_void);
+                        }
+                    } else {
+                        // No cursor: apply the shell click now,
+                        // with no glide delay.
+                        ensure_agent_visible(&mut shell);
+                        let (resp, changed) = agent::handle_command(&mut shell.state, &req.cmd);
+                        if changed {
+                            needs_sync = true;
+                        }
+                        let _ = req.reply.send(resp);
                     }
                     continue;
                 }

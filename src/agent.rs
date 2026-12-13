@@ -104,6 +104,74 @@ pub fn eval_wrap_js_fallback(script: &str) -> String {
     )
 }
 
+// The agent cursor is off by default so agent clicks fire
+// immediately with no glide delay. It only shows when a click
+// asks for it (--cursor) or the GUI process runs with
+// CARIIN_AGENT_CURSOR=1.
+pub fn agent_cursor_env() -> bool {
+    matches!(
+        std::env::var("CARIIN_AGENT_CURSOR").ok().as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
+}
+
+// Parse a click argument:
+// "[--cursor|--no-cursor] [--trusted|--no-trusted] <ref>".
+// Returns (ref, show_cursor, trusted). Trusted native mouse
+// events are the default: pages reject synthetic DOM clicks
+// (event.isTrusted is false), e.g. video ad Skip buttons.
+// --no-trusted forces the plain DOM click path.
+pub fn parse_click_arg(arg: &str) -> (&str, bool, bool) {
+    let mut cursor = agent_cursor_env();
+    let mut trusted = true;
+    let mut rest = arg.trim();
+    loop {
+        if let Some(r) = rest.strip_prefix("--no-cursor") {
+            cursor = false;
+            rest = r.trim_start();
+        } else if let Some(r) = rest.strip_prefix("--cursor") {
+            cursor = true;
+            rest = r.trim_start();
+        } else if let Some(r) = rest.strip_prefix("--no-trusted") {
+            trusted = false;
+            rest = r.trim_start();
+        } else if let Some(r) = rest.strip_prefix("--trusted") {
+            trusted = true;
+            rest = r.trim_start();
+        } else {
+            break;
+        }
+    }
+    (rest, cursor, trusted)
+}
+
+// Probe for a trusted native click: scroll the element into
+// view, optionally glide the agent cursor to it, and return
+// the viewport center as "x,y". The native side then sends a
+// real mouse press/release at that point, so the page sees
+// event.isTrusted === true. No DOM click happens here.
+pub fn click_probe_js(index: usize, show_cursor: bool) -> String {
+    let cursor_fn = if show_cursor { agent_cursor_js() } else { "" };
+    let draw = if show_cursor {
+        "try{cariinAgentCursor(x,y,null);}catch(e){}"
+    } else { "" };
+    format!(
+        r#"(function(){{{cursor_fn}
+  var els=window.__cariinRefs||[];
+  var el=els[{index}];
+  if(!el)return "missing";
+  try{{el.scrollIntoView({{block:"center",inline:"center",behavior:"instant"}});}}
+  catch(e){{if(el.scrollIntoView)el.scrollIntoView({{block:"center"}});}}
+  var r=el.getBoundingClientRect();
+  if(r.width===0&&r.height===0)return "missing";
+  var x=Math.max(1,Math.min(window.innerWidth-2,r.left+r.width/2));
+  var y=Math.max(1,Math.min(window.innerHeight-2,r.top+r.height/2));
+  {draw}
+  return x+","+y;
+}})()"#
+    )
+}
+
 // Shared agent cursor overlay: a fixed amber arrow with an Agent
 // label that glides from its previous position to the target point
 // over about 1.4 seconds, fires the callback at arrival, stays briefly,
@@ -150,7 +218,21 @@ fn agent_cursor_js() -> &'static str {
 }"##
 }
 
-pub fn click_page_js(index: usize) -> String {
+pub fn click_page_js(index: usize, show_cursor: bool) -> String {
+    if !show_cursor {
+        // No overlay, no glide, no delay: click right away.
+        return format!(
+            r#"(function(){{
+  var els=window.__cariinRefs||[];
+  var el=els[{index}];
+  if(!el)return "missing";
+  try{{el.scrollIntoView({{block:"center",inline:"center",behavior:"instant"}});}}
+  catch(e){{if(el.scrollIntoView)el.scrollIntoView({{block:"center"}});}}
+  el.click();
+  return "ok";
+}})()"#
+        );
+    }
     let cursor = agent_cursor_js();
     format!(
         r#"(function(){{{cursor}
@@ -346,6 +428,7 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
             (format!(r#"{prefix},"refs":[{}]}}"#, refs_json.join(",")), false)
         }
         "click" => {
+            let (arg, _cursor, _trusted) = parse_click_arg(arg);
             if arg.is_empty() {
                 return (r#"{"ok":false,"error":"missing ref"}"#.into(), false);
             }

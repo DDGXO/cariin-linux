@@ -22,7 +22,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn print_usage() {
-    eprintln!("Usage: cariin <ping|open <url>|open --agent <url>|open-agent <url>|snapshot|page|click <ref>|tabs|eval <js>|screenshot [path]|watch [url] [--frames N] [--interval secs] [--out folder]>");
+    eprintln!("Usage: cariin <ping|open <url>|open --agent <url>|open-agent <url>|snapshot|page|click [--cursor] [--trusted|--no-trusted] <ref>|tabs|eval <js>|screenshot [path]|watch [url] [--frames N] [--interval secs] [--out folder]>");
 }
 
 #[cfg(unix)]
@@ -245,6 +245,20 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         args.to_vec()
     };
+    // click [--cursor|--no-cursor] <ref>: cursor is off by
+    // default, --cursor (or env CARIIN_AGENT_CURSOR=1) shows it.
+    let mut click_cursor = crate::agent::agent_cursor_env();
+    let mut click_trusted = true;
+    let mut verb_args = verb_args;
+    if verb_owned == "click" {
+        verb_args.retain(|a| {
+            if a == "--cursor" { click_cursor = true; false }
+            else if a == "--no-cursor" { click_cursor = false; false }
+            else if a == "--trusted" { click_trusted = true; false }
+            else if a == "--no-trusted" { click_trusted = false; false }
+            else { true }
+        });
+    }
     let cmd = match verb_owned.as_str() {
         "ping" | "snapshot" | "page" | "tabs" => verb_owned.clone(),
         "open" | "open-agent" | "click" | "eval" => {
@@ -253,7 +267,11 @@ pub fn run(args: &[String]) -> i32 {
                 print_usage();
                 return 1;
             }
-            format!("{} {}", args[0], args[1..].join(" "))
+            if verb_owned == "click" {
+                format!("click {}{}{}", if click_cursor { "--cursor " } else { "--no-cursor " }, if click_trusted { "--trusted " } else { "--no-trusted " }, args[1..].join(" "))
+            } else {
+                format!("{} {}", args[0], args[1..].join(" "))
+            }
         }
         "screenshot" => {
             let raw = args.get(1).map(String::as_str).unwrap_or("screenshot.png");

@@ -105,9 +105,11 @@ GUI commands for agents:
   at the frames one by one and read what was said. No URL watches the
   active page.
 
-- Agent cursor: an amber Agent cursor glides to the target before
-  an agent click fires, so a human can follow along. It never
-  takes the user's own clicks.
+- Agent cursor: off by default, so agent clicks fire immediately
+  with no glide delay. `click --cursor <ref>` from cariin-cli
+  (or `CARIIN_AGENT_CURSOR=1`) shows the amber Agent cursor
+  gliding to the target before the click fires, so a human can
+  follow along. It never takes the user's own clicks.
 - Agent tab: `open --agent <url>` from cariin-cli opens a separate
   tab labeled Agent beside the user's tab. Agent page, click,
   eval, and screenshot act on that tab; the user's tab is

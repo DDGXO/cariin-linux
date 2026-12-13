@@ -21,6 +21,16 @@ extern "C" {
     pub(super) fn gtk_widget_hide(widget: *mut c_void);
     pub(super) fn gtk_main();
     pub(super) fn gtk_main_quit();
+    pub(super) fn gtk_widget_get_window(widget: *mut c_void) -> *mut c_void;
+    pub(super) fn gtk_widget_get_scale_factor(widget: *mut c_void) -> c_int;
+    pub(super) fn gtk_widget_event(widget: *mut c_void, event: *mut c_void) -> c_int;
+    pub(super) fn gtk_widget_grab_focus(widget: *mut c_void);
+    pub(super) fn gdk_display_get_default() -> *mut c_void;
+    pub(super) fn gdk_display_get_default_seat(display: *mut c_void) -> *mut c_void;
+    pub(super) fn gdk_seat_get_pointer(seat: *mut c_void) -> *mut c_void;
+    pub(super) fn gdk_event_new(event_type: c_int) -> *mut c_void;
+    pub(super) fn gdk_event_free(event: *mut c_void);
+    pub(super) fn gdk_window_get_origin(window: *mut c_void, x: *mut c_int, y: *mut c_int) -> c_int;
     pub(super) fn gdk_atom_intern(atom_name: *const c_char, only_if_exists: c_int) -> *mut c_void;
     pub(super) fn gtk_clipboard_get(selection: *mut c_void) -> *mut c_void;
     pub(super) fn gtk_clipboard_set_text(clipboard: *mut c_void, text: *const c_char, len: c_int);
@@ -28,6 +38,7 @@ extern "C" {
 
     pub(super) fn g_free(mem: *mut c_void);
     pub(super) fn g_object_unref(object: *mut c_void);
+    pub(super) fn g_object_ref(object: *mut c_void) -> *mut c_void;
     pub(super) fn g_error_free(error: *mut c_void);
     pub(super) fn g_signal_connect_data(
         instance: *mut c_void,

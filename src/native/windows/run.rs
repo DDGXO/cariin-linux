@@ -155,7 +155,7 @@ fn handle_agent_poll(shell_rc: &Rc<RefCell<WinShell>>) {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("click ") {
-            let arg = rest.trim();
+            let (arg, show_cursor, _trusted) = agent::parse_click_arg(rest.trim());
             if let Some(num_str) = arg.strip_prefix("@p") {
                 let idx = num_str
                     .parse::<usize>()
@@ -191,7 +191,7 @@ fn handle_agent_poll(shell_rc: &Rc<RefCell<WinShell>>) {
                     }
                     Ok(())
                 }));
-                let js = agent::click_page_js(idx.unwrap() - 1);
+                let js = agent::click_page_js(idx.unwrap() - 1, show_cursor);
                 let script = hstring(&js);
                 unsafe {
                     let _ = wv.ExecuteScript(PCWSTR(script.as_ptr()), &cb);

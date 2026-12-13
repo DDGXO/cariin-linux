@@ -3,6 +3,23 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.3.4] - 2026-12-13
+
+### Fixed
+- Agent page clicks now send a real native mouse press/release
+  into the webview by default, so pages see a trusted event
+  (`event.isTrusted === true`) and strict players accept clicks
+  such as ad Skip. `click --no-trusted <ref>` forces the plain
+  DOM click; the reply reports `trusted` and `via`.
+
+## [0.3.3] - 2026-12-13
+
+### Changed
+- Agent cursor is off by default: page and shell agent clicks
+  fire immediately with no glide delay. `click --cursor <ref>`
+  or `CARIIN_AGENT_CURSOR=1` shows the amber cursor gliding to
+  the target first.
+
 ## [0.3.2] - 2026-12-13
 
 ### Fixed
