@@ -3,6 +3,16 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.2.4] - 2026-12-13
+
+### Fixed
+- The window no longer stays white on X11 (XWayland). GBM buffer
+  allocation fails on some GPU drivers there, so the DMA-BUF
+  renderer now hands frames over in shared memory
+  (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`) unless the user already
+  chose a renderer setting. Video playback keeps working and the
+  GBM errors are gone from the log.
+
 ## [0.2.3] - 2026-12-13
 
 ### Fixed

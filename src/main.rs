@@ -11,8 +11,12 @@ mod store;
 fn main() {
     // Media playback segfaults with the DMA-BUF renderer disabled on
     // some Wayland stacks, and DMA-BUF enabled hits a Wayland protocol
-    // error there. X11 (XWayland) with DMA-BUF on plays video fine, so
-    // prefer it whenever an X display is reachable.
+    // error there. X11 (XWayland) plays video fine, so prefer it
+    // whenever an X display is reachable. On X11 the DMA-BUF renderer
+    // must hand frames over in shared memory: GBM buffer allocation
+    // fails on some GPU drivers there ("Failed to create GBM buffer:
+    // Invalid argument") and the window stays white while audio and
+    // the agent socket keep working.
     if std::env::var_os("GDK_BACKEND").is_none() {
         if std::env::var_os("DISPLAY").is_none() {
             if let Ok(entries) = std::fs::read_dir("/tmp/.X11-unix") {
@@ -32,6 +36,16 @@ fn main() {
         }
     }
     let on_x11 = std::env::var("GDK_BACKEND").map(|v| v == "x11").unwrap_or(false);
+    let renderer_chosen = [
+        "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+        "WEBKIT_DISABLE_DMABUF_RENDERER",
+        "WEBKIT_DISABLE_COMPOSITING_MODE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some());
+    if on_x11 && !renderer_chosen {
+        std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+    }
     if !on_x11 && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
