@@ -31,6 +31,11 @@ pub(super) struct NativeShell {
     pub(super) last_loaded_url: String,
     pub(super) last_split_url: String,
     pub(super) last_find: String,
+    pub(super) last_private_visible: bool,
+    pub(super) last_toolslot_visible: bool,
+    pub(super) last_split_visible: bool,
+    pub(super) last_sidebar_mode: i32,
+    pub(super) last_stack_web: bool,
     pub(super) agent_rx: Receiver<AgentRequest>,
     pub(super) page_refs: Vec<PageItem>,
 }
@@ -61,12 +66,8 @@ pub(super) fn make_ui_wv(role: &str, shared_ptr: *mut c_void) -> *mut c_void {
         let ucm = webkit_web_view_get_user_content_manager(wv);
         let handler = cstr("cariin");
         webkit_user_content_manager_register_script_message_handler(ucm, handler.as_ptr());
-        let handler_alias = cstr("cariin");
-        webkit_user_content_manager_register_script_message_handler(ucm, handler_alias.as_ptr());
         let sig = cstr("script-message-received::cariin");
         g_signal_connect_data(ucm, sig.as_ptr(), on_ipc as *const c_void, shared_ptr, std::ptr::null(), 0);
-        let sig_alias = cstr("script-message-received::cariin");
-        g_signal_connect_data(ucm, sig_alias.as_ptr(), on_ipc as *const c_void, shared_ptr, std::ptr::null(), 0);
         let html = ui::html_for_role(role);
         let ch = cstr(&html);
         let base = cstr("cariin://ui/");

@@ -9,7 +9,30 @@ mod net;
 mod store;
 
 fn main() {
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+    // Media playback segfaults with the DMA-BUF renderer disabled on
+    // some Wayland stacks, and DMA-BUF enabled hits a Wayland protocol
+    // error there. X11 (XWayland) with DMA-BUF on plays video fine, so
+    // prefer it whenever an X display is reachable.
+    if std::env::var_os("GDK_BACKEND").is_none() {
+        if std::env::var_os("DISPLAY").is_none() {
+            if let Ok(entries) = std::fs::read_dir("/tmp/.X11-unix") {
+                let mut displays: Vec<String> = entries
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|name| name.len() > 1 && name.starts_with('X') && name[1..].chars().all(|c| c.is_ascii_digit()))
+                    .collect();
+                displays.sort();
+                if let Some(last) = displays.last() {
+                    std::env::set_var("DISPLAY", format!(":{}", &last[1..]));
+                }
+            }
+        }
+        if std::env::var_os("DISPLAY").is_some() {
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+    }
+    let on_x11 = std::env::var("GDK_BACKEND").map(|v| v == "x11").unwrap_or(false);
+    if !on_x11 && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     let args: Vec<String> = std::env::args().collect();

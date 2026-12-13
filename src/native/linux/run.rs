@@ -22,6 +22,8 @@ use super::ffi::{
     webkit_policy_decision_ignore, webkit_uri_request_get_uri, webkit_web_context_new_ephemeral,
     webkit_web_view_can_go_back, webkit_web_view_can_go_forward,
     webkit_web_view_evaluate_javascript, webkit_web_view_evaluate_javascript_finish,
+    webkit_settings_set_enable_media_stream, webkit_settings_set_enable_mediasource,
+    webkit_settings_set_media_playback_requires_user_gesture, webkit_web_view_get_settings,
     webkit_web_view_get_snapshot, webkit_web_view_get_snapshot_finish, webkit_web_view_get_title,
     webkit_web_view_get_uri, webkit_web_view_new, webkit_web_view_new_with_context,
     GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
@@ -48,7 +50,8 @@ pub(super) extern "C" fn on_ipc(_manager: *mut c_void, js_result: *mut c_void, u
     sync_ui(&mut shell);
 }
 
-extern "C" fn on_load_finished(wv: *mut c_void, _event: c_int, user_data: *mut c_void) {
+extern "C" fn on_load_finished(wv: *mut c_void, event: c_int, user_data: *mut c_void) {
+    
     let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
     let mut shell = cell.borrow_mut();
     unsafe {
@@ -56,6 +59,7 @@ extern "C" fn on_load_finished(wv: *mut c_void, _event: c_int, user_data: *mut c
         let title_ptr = webkit_web_view_get_title(wv);
         let url = if uri_ptr.is_null() { String::new() } else { CStr::from_ptr(uri_ptr).to_string_lossy().to_string() };
         let title = if title_ptr.is_null() { String::new() } else { CStr::from_ptr(title_ptr).to_string_lossy().to_string() };
+        if std::env::var_os("CARIIN_DEBUG").is_some() { eprintln!("[dbg] load-changed event={event} uri={url} title={title}"); }
         let can_back = webkit_web_view_can_go_back(wv) != 0;
         let can_forward = webkit_web_view_can_go_forward(wv) != 0;
         if !url.is_empty() && url != "cariin://newtab" {
@@ -73,7 +77,8 @@ extern "C" fn on_load_finished(wv: *mut c_void, _event: c_int, user_data: *mut c
 }
 
 
-extern "C" fn on_web_process_terminated(_wv: *mut c_void, _reason: c_int, user_data: *mut c_void) {
+extern "C" fn on_web_process_terminated(_wv: *mut c_void, reason: c_int, user_data: *mut c_void) {
+    eprintln!("[dbg] web-process-terminated reason={reason}");
     // A dead web process must not take the shell down with it: note
     // it, keep the window alive, later agent commands error plainly.
     let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
@@ -541,6 +546,11 @@ pub fn run_native(demo_mode: Option<&str>) {
             last_loaded_url: String::new(),
             last_split_url: String::new(),
             last_find: String::new(),
+            last_private_visible: false,
+            last_toolslot_visible: false,
+            last_split_visible: false,
+            last_sidebar_mode: -1,
+            last_stack_web: false,
             agent_rx,
             page_refs: Vec::new(),
         }));
@@ -557,6 +567,15 @@ pub fn run_native(demo_mode: Option<&str>) {
         let eph_ctx = webkit_web_context_new_ephemeral();
         let private_wv = webkit_web_view_new_with_context(eph_ctx);
 
+        // Explicit media settings so agent watch can play video.
+        for wv in [content_wv, split_wv, private_wv] {
+            let settings = webkit_web_view_get_settings(wv);
+            if !settings.is_null() {
+                webkit_settings_set_enable_mediasource(settings, 1);
+                webkit_settings_set_enable_media_stream(settings, 1);
+                webkit_settings_set_media_playback_requires_user_gesture(settings, 0);
+            }
+        }
         let sig_load = cstr("load-changed");
         let sig_policy = cstr("decide-policy");
         let sig_terminated = cstr("web-process-terminated");

@@ -68,6 +68,10 @@ extern "C" {
     ) -> *mut c_void;
     pub(super) fn webkit_web_view_get_user_content_manager(web_view: *mut c_void) -> *mut c_void;
     pub(super) fn webkit_user_content_manager_register_script_message_handler(manager: *mut c_void, name: *const c_char) -> c_int;
+    pub(super) fn webkit_web_view_get_settings(web_view: *mut c_void) -> *mut c_void;
+    pub(super) fn webkit_settings_set_enable_mediasource(settings: *mut c_void, enabled: c_int);
+    pub(super) fn webkit_settings_set_enable_media_stream(settings: *mut c_void, enabled: c_int);
+    pub(super) fn webkit_settings_set_media_playback_requires_user_gesture(settings: *mut c_void, enabled: c_int);
     pub(super) fn webkit_web_view_get_find_controller(web_view: *mut c_void) -> *mut c_void;
     pub(super) fn webkit_find_controller_search(find_controller: *mut c_void, search_text: *const c_char, find_options: u32, max_match_count: u32);
 

@@ -3,6 +3,17 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.2.3] - 2026-12-13
+
+### Fixed
+- Video playback no longer segfaults the shell. The DMA-BUF renderer
+  was force-disabled, which crashes media playback on some stacks;
+  the GUI now prefers X11 (XWayland) with DMA-BUF on when an X
+  display is reachable, and only disables DMA-BUF on pure Wayland.
+- Sync no longer reloads the same URL on a nav bump, touches widget
+  visibility only on change, and registers the UI script handler
+  once, so load events stop churning the web process.
+
 ## [0.2.2] - 2026-12-13
 
 ### Fixed
