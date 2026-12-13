@@ -3,6 +3,12 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.0.5] - 2026-12-13
+
+### Fixed
+- Release workflow runs once per push to main, with queued runs
+  serialized so releases cannot collide.
+
 ## [0.0.4] - 2026-12-13
 
 ### Changed
