@@ -427,6 +427,7 @@ extern "C" fn on_shell_click_fire(user_data: *mut c_void) -> c_int {
     let ctx = unsafe { Box::from_raw(user_data as *mut ShellClickCtx) };
     let cell = unsafe { &*(ctx.shell_ptr as *const RefCell<NativeShell>) };
     let mut shell = cell.borrow_mut();
+    ensure_agent_visible(&mut shell);
     let (resp, changed) = agent::handle_command(&mut shell.state, &ctx.cmd);
     if changed {
         sync_ui(&mut shell);
@@ -435,43 +436,30 @@ extern "C" fn on_shell_click_fire(user_data: *mut c_void) -> c_int {
     0
 }
 
-// Agent page operations target the agent tab when one exists: the
-// split view beside the user tab, or the primary view when the
-// agent tab itself is active (private profile). Without an agent
-// tab they target the user's active tab, as before.
+// Agent page operations only ever target the agent tab. Without
+// an agent tab they fail; they never fall back to a user tab.
 fn ensure_agent_visible(shell: &mut NativeShell) {
     let Some(agent_id) = shell.state.agent_tab().map(|t| t.id.clone()) else {
         return;
     };
-    if shell.state.is_private() || shell.state.active_tab_id == agent_id {
+    if shell.state.active_tab_id == agent_id && shell.state.split_tab_id.is_none() {
         return;
     }
-    // Bring the agent tab to the front so the user can actually
-    // see the agent cursor glide and click; the split pane can be
-    // squeezed to zero width in a narrow tiled window. The user
-    // tab itself is untouched and one click away in the sidebar.
-    shell.state.split_tab_id = Some(agent_id.clone());
+    // Bring the agent tab to the front alone so the user can
+    // actually see the agent cursor glide and click. The user
+    // tabs stay in the sidebar, never beside it in a split pane.
+    shell.state.split_tab_id = None;
     shell.state.active_tab_id = agent_id;
     sync_ui(shell);
 }
 
-fn target_wv(shell: &NativeShell, force_active: bool) -> Option<(*mut c_void, String)> {
+fn target_wv(shell: &NativeShell, _force_active: bool) -> Option<(*mut c_void, String)> {
     let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
-    if !force_active {
-        if let Some(agent_tab) = shell.state.agent_tab() {
-            if agent_tab.id == shell.state.active_tab_id {
-                return Some((active_wv, agent_tab.url.clone()));
-            }
-            if !shell.state.is_private()
-                && shell.state.split_tab_id.as_deref() == Some(agent_tab.id.as_str())
-            {
-                return Some((shell.split_wv, agent_tab.url.clone()));
-            }
-            return None;
-        }
+    let agent_tab = shell.state.agent_tab()?;
+    if agent_tab.id != shell.state.active_tab_id {
+        return None;
     }
-    let url = shell.state.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-    Some((active_wv, url))
+    Some((active_wv, agent_tab.url.clone()))
 }
 
 extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
@@ -490,14 +478,10 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
     let mut needs_sync = false;
     for req in requests {
         let trimmed = req.cmd.trim().to_string();
-        // Plain page reads the agent tab when one exists; the
-        // explicit forms pin the read to one tab.
+        // Page always reads the agent tab, in every form.
         if trimmed == "page" || trimmed == "page agent" || trimmed == "page active" {
-            let force_active = trimmed == "page active";
-            if !force_active {
-                ensure_agent_visible(&mut shell);
-            }
-            let target = target_wv(&shell, force_active);
+            ensure_agent_visible(&mut shell);
+            let target = target_wv(&shell, false);
             let Some((target_wv, target_url)) = target else {
                 let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
                 continue;

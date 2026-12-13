@@ -118,7 +118,21 @@ fn agent_cursor_js() -> &'static str {
   d.id='cariin-agent-cursor';
   d.setAttribute('aria-hidden','true');
   d.style.cssText='position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;opacity:0;transform:translate('+prev.x+'px,'+prev.y+'px);transition:transform 1400ms cubic-bezier(.22,.61,.36,1),opacity 120ms linear;will-change:transform,opacity;';
-  d.innerHTML='<svg width="52" height="52" viewBox="0 0 24 24" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#f59e0b" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/></svg><span style="position:absolute;left:36px;top:34px;background:#f59e0b;color:#1c1005;font:700 15px system-ui,sans-serif;padding:3px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35)">Agent</span>';
+  // Build the arrow with DOM calls, never raw HTML: strict
+  // pages (YouTube) enforce Trusted Types and throw on it.
+  var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('width','52');svg.setAttribute('height','52');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('style','display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))');
+  var path=document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d','M4 2 L20 12 L12.5 13.5 L9 21 Z');
+  path.setAttribute('fill','#f59e0b');path.setAttribute('stroke','#ffffff');
+  path.setAttribute('stroke-width','1.4');path.setAttribute('stroke-linejoin','round');
+  svg.appendChild(path);d.appendChild(svg);
+  var tag=document.createElement('span');
+  tag.textContent='Agent';
+  tag.style.cssText='position:absolute;left:36px;top:34px;background:#f59e0b;color:#1c1005;font:700 15px system-ui,sans-serif;padding:3px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35)';
+  d.appendChild(tag);
   (document.body||document.documentElement).appendChild(d);
   window.__cariinAgentCursorPos={x:tx,y:ty};
   // Force a reflow so the transition starts from the previous
@@ -148,7 +162,8 @@ pub fn click_page_js(index: usize) -> String {
   var r=el.getBoundingClientRect();
   var x=Math.max(0,Math.min(window.innerWidth-4,r.left+r.width/2));
   var y=Math.max(0,Math.min(window.innerHeight-4,r.top+r.height/2));
-  cariinAgentCursor(x,y,function(){{el.click();}});
+  try{{cariinAgentCursor(x,y,function(){{el.click();}});}}
+  catch(e){{el.click();}}
   return "ok";
 }})()"#
     )
@@ -200,7 +215,9 @@ pub fn build_refs(s: &AppState) -> Vec<AgentRef> {
     let mut refs = Vec::new();
     let mut idx = 1usize;
 
-    for t in s.tabs.iter().filter(|t| t.profile_id == s.active_profile_id) {
+    // Agent refs only ever point at the agent tab, never at a
+    // user tab.
+    for t in s.tabs.iter().filter(|t| t.agent && t.profile_id == s.active_profile_id) {
         refs.push(AgentRef {
             ref_id: format!("@e{idx}"),
             kind: "tab".into(),
@@ -239,7 +256,6 @@ pub fn build_refs(s: &AppState) -> Vec<AgentRef> {
         ("star", "Star"),
         ("note", "Note"),
         ("ask", ask_label.as_str()),
-        ("split", "Split"),
         ("sidebar", "Toggle Sidebar"),
         ("browse", "Browse"),
         ("work", "Work"),
@@ -270,17 +286,9 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
 
     match verb {
         "ping" => (r#"{"ok":true}"#.into(), false),
-        "open" => {
-            if arg.is_empty() {
-                return (r#"{"ok":false,"error":"missing url"}"#.into(), false);
-            }
-            let intent = format!(r#"{{"type":"navigate","url":{}}}"#, json::escape(arg));
-            match engine::apply_intent(state, &intent) {
-                Ok(()) => (r#"{"ok":true}"#.into(), true),
-                Err(e) => (format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&e)), false),
-            }
-        }
-        "open-agent" => {
+        // Agent open always lands in the agent tab. There is no
+        // agent path that navigates a user tab.
+        "open" | "open-agent" => {
             if arg.is_empty() {
                 return (r#"{"ok":false,"error":"missing url"}"#.into(), false);
             }
@@ -346,8 +354,14 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
                 return (r#"{"ok":false,"error":"unknown ref"}"#.into(), false);
             };
             let intent = match target.kind.as_str() {
-                "tab" => format!(r#"{{"type":"tab_select","id":{}}}"#, json::escape(&target.id)),
-                "essential" => format!(r#"{{"type":"navigate","url":{}}}"#, json::escape(&target.url)),
+                "tab" => {
+                    let is_agent = state.tabs.iter().any(|t| t.id == target.id && t.agent);
+                    if !is_agent {
+                        return (r#"{"ok":false,"error":"agent commands only work in the agent tab"}"#.into(), false);
+                    }
+                    format!(r#"{{"type":"tab_select","id":{}}}"#, json::escape(&target.id))
+                }
+                "essential" => format!(r#"{{"type":"agent_open","url":{}}}"#, json::escape(&target.url)),
                 "button" => match target.id.as_str() {
                     "shield" => {
                         let url = state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
@@ -361,13 +375,7 @@ pub fn handle_command(state: &mut AppState, cmd_line: &str) -> (String, bool) {
                     "note" => r#"{"type":"set_tool_slot","slot":"notes"}"#.into(),
                     "ask" => r#"{"type":"set_tool_slot","slot":"ask"}"#.into(),
                     "split" => {
-                        let other_id = state
-                            .tabs
-                            .iter()
-                            .find(|t| t.profile_id == state.active_profile_id && t.id != state.active_tab_id)
-                            .map(|t| t.id.as_str())
-                            .unwrap_or("");
-                        format!(r#"{{"type":"split_toggle","id":{}}}"#, json::escape(other_id))
+                        return (r#"{"ok":false,"error":"agent commands only work in the agent tab"}"#.into(), false);
                     }
                     "sidebar" => {
                         let next_mode = if state.sidebar_mode == SidebarMode::Expanded {

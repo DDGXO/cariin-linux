@@ -169,11 +169,10 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
             state.status_notice.clear();
         }
         "agent_open" => {
-            // Open or reuse the agent tab without touching the
-            // user's active tab. The agent tab is shown in the
-            // split view beside the user tab; in a private profile
-            // it becomes active instead, because the split view
-            // does not use the ephemeral private context.
+            // Open or reuse the agent tab and show it alone as
+            // the active tab. The user's tabs stay in the sidebar
+            // untouched; the agent tab never opens beside them
+            // in a split pane.
             let raw = str_arg("url");
             if raw.trim().is_empty() {
                 state.status_notice = "Empty URL ignored".into();
@@ -229,14 +228,9 @@ pub fn apply_intent(state: &mut AppState, body: &str) -> Result<(), String> {
                     id
                 }
             };
-            if is_priv || state.active_tab_id == agent_id {
-                state.active_tab_id = agent_id.clone();
-                if state.split_tab_id.as_deref() == Some(agent_id.as_str()) {
-                    state.split_tab_id = None;
-                }
-            } else {
-                state.split_tab_id = Some(agent_id);
-            }
+            state.active_tab_id = agent_id;
+            state.split_tab_id = None;
+            state.active_surface = ActiveSurface::Web;
             if !is_priv && target != "cariin://newtab" {
                 state.history.insert(0, HistoryItem {
                     id: next_id("hist"),

@@ -3,6 +3,17 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.3.2] - 2026-12-13
+
+### Fixed
+- The Agent tab now shows alone as the active tab when the agent
+  works. It no longer opens in a split pane beside the user's
+  tab; user tabs stay in the sidebar.
+- Every agent command (open, click, page, eval, screenshot,
+  watch) works only in the agent tab by default. Agent refs
+  never point at user tabs, and there is no fallback to the
+  user's active tab.
+
 ## [0.3.1] - 2026-12-13
 
 ### Fixed

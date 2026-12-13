@@ -223,14 +223,14 @@ fn test_agent_tab_open_reuse_and_user_tab_unchanged() {
     assert!(changed);
     assert!(resp.contains(r#""agent":true"#), "{resp}");
     assert!(resp.contains(r#""label":"Agent""#), "{resp}");
-    // User tab stays active and untouched; agent tab is separate
-    // and shown in the split view.
-    assert_eq!(s.active_tab_id, user_id);
-    assert_eq!(s.active_tab().unwrap().url, "https://user.example/page");
+    // Agent tab shows alone as active; the user tab is untouched
+    // in the sidebar and never beside it in a split pane.
     let agent_id = s.agent_tab().unwrap().id.clone();
     assert_ne!(agent_id, user_id);
+    assert_eq!(s.active_tab_id, agent_id);
+    assert_eq!(s.split_tab_id, None);
+    assert_eq!(s.tabs.iter().find(|t| t.id == user_id).unwrap().url, "https://user.example/page");
     assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/start");
-    assert_eq!(s.split_tab_id.as_deref(), Some(agent_id.as_str()));
     assert_eq!(s.tabs.iter().filter(|t| t.agent).count(), 1);
 
     // Reuse: a second open-agent navigates the same agent tab.
@@ -240,19 +240,21 @@ fn test_agent_tab_open_reuse_and_user_tab_unchanged() {
     assert!(resp.contains(&agent_id), "{resp}");
     assert_eq!(s.tabs.len(), tab_count);
     assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/next");
-    assert_eq!(s.active_tab_id, user_id);
-    assert_eq!(s.active_tab().unwrap().url, "https://user.example/page");
+    assert_eq!(s.active_tab_id, agent_id);
+    assert_eq!(s.tabs.iter().find(|t| t.id == user_id).unwrap().url, "https://user.example/page");
 
     // tabs output carries the agent flag and label.
     let (resp, _) = agent::handle_command(&mut s, "tabs");
     assert!(resp.contains(r#""agent":true,"label":"Agent""#), "{resp}");
     assert!(resp.contains(r#""agent":false,"label":"""#), "{resp}");
 
-    // Plain open still navigates the user's active tab.
-    let (_, changed) = agent::handle_command(&mut s, "open https://user.example/other");
+    // Plain open is agent-only too: it navigates the agent tab
+    // and never the user tab.
+    let (_, changed) = agent::handle_command(&mut s, "open https://agent.example/plain");
     assert!(changed);
-    assert_eq!(s.active_tab().unwrap().url, "https://user.example/other");
-    assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/next");
+    assert_eq!(s.agent_tab().unwrap().url, "https://agent.example/plain");
+    assert_eq!(s.active_tab_id, agent_id);
+    assert_eq!(s.tabs.iter().find(|t| t.id == user_id).unwrap().url, "https://user.example/page");
 }
 
 #[test]
@@ -260,9 +262,10 @@ fn test_agent_cursor_click_js_overlay() {
     let js = agent::click_page_js(2);
     assert!(js.contains("cariin-agent-cursor"), "{js}");
     assert!(js.contains("pointer-events:none"), "{js}");
-    assert!(js.contains(">Agent</span>"), "{js}");
+    assert!(js.contains("tag.textContent='Agent'"), "{js}");
+    assert!(!js.contains("innerHTML"), "{js}");
     assert!(js.contains("#f59e0b"), "{js}");
-    assert!(js.contains("400ms"), "{js}");
+    assert!(js.contains("1400ms"), "{js}");
     assert!(js.contains("els[2]"), "{js}");
     assert!(js.contains("el.click()"), "{js}");
     // The click fires from the cursor arrival callback, not inline.
