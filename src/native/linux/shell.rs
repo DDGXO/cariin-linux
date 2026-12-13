@@ -29,6 +29,7 @@ pub(super) struct NativeShell {
     pub(super) last_forward_seq: u64,
     pub(super) last_clipboard_seq: u64,
     pub(super) last_loaded_url: String,
+    pub(super) last_split_url: String,
     pub(super) last_find: String,
     pub(super) agent_rx: Receiver<AgentRequest>,
     pub(super) page_refs: Vec<PageItem>,

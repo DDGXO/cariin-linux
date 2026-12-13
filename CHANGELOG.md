@@ -3,6 +3,17 @@
 All notable changes to Cariin Linux are documented here.
 Format follows Keep a Changelog.
 
+## [0.2.2] - 2026-12-13
+
+### Fixed
+- UI script messages are read as the JSCValue WebKitGTK 4.1 passes,
+  instead of corrupting memory and eventually segfaulting during
+  long watch sessions.
+- Agent eval no longer calls eval(), so pages with a strict CSP
+  still run it; statement scripts retry through eval().
+- A terminated web process is reported in the status bar instead of
+  taking the shell down, and redirect loads no longer reload.
+
 ## [0.2.1] - 2026-12-13
 
 ### Changed

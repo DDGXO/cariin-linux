@@ -92,8 +92,13 @@ pub(super) fn sync_ui(shell: &mut NativeShell) {
         if let Some(split_id) = &shell.state.split_tab_id {
             if let Some(st) = shell.state.tabs.iter().find(|t| &t.id == split_id) {
                 if st.url != "cariin://newtab" {
-                    let cu = cstr(&st.url);
-                    webkit_web_view_load_uri(shell.split_wv, cu.as_ptr());
+                    // sync runs on every load event; only load the
+                    // split view when its URL actually changed.
+                    if shell.last_split_url != st.url {
+                        shell.last_split_url = st.url.clone();
+                        let cu = cstr(&st.url);
+                        webkit_web_view_load_uri(shell.split_wv, cu.as_ptr());
+                    }
                     gtk_widget_show(shell.split_wv);
                 } else {
                     gtk_widget_hide(shell.split_wv);

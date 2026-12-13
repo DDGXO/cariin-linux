@@ -88,7 +88,16 @@ pub fn format_page_response(items: &[PageItem]) -> String {
     format!(r#"{{"ok":true,"items":[{}]}}"#, parts.join(","))
 }
 
+// Embed the script as an expression instead of calling eval(), so
+// pages whose CSP forbids eval still run it. Statement scripts that
+// do not parse as an expression fall back to eval_wrap_js_fallback.
 pub fn eval_wrap_js(script: &str) -> String {
+    format!(
+        "(function(){{try{{var v=({script}\n);var out;try{{out=JSON.stringify(v===undefined?null:v);}}catch(e2){{out=JSON.stringify(String(v));}}return JSON.stringify({{ok:true,result:JSON.parse(out)}});}}catch(e){{return JSON.stringify({{ok:false,error:String(e&&e.message?e.message:e)}});}}}})()"
+    )
+}
+
+pub fn eval_wrap_js_fallback(script: &str) -> String {
     let inner = json::escape(script);
     format!(
         r#"(function(){{try{{var v=eval({inner});var out;try{{out=JSON.stringify(v===undefined?null:v);}}catch(e2){{out=JSON.stringify(String(v));}}return JSON.stringify({{ok:true,result:JSON.parse(out)}});}}catch(e){{return JSON.stringify({{ok:false,error:String(e&&e.message?e.message:e)}});}}}})()"#

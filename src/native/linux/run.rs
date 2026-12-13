@@ -17,7 +17,7 @@ use super::ffi::{
     gtk_box_pack_start, gtk_container_add, gtk_init, gtk_main, gtk_main_quit,
     gtk_stack_add_named, gtk_stack_new, gtk_widget_hide, gtk_widget_set_size_request,
     gtk_widget_show_all, gtk_window_new, gtk_window_set_default_size, gtk_window_set_title,
-    jsc_value_to_string, webkit_javascript_result_get_js_value,
+    jsc_value_to_string,
     webkit_navigation_action_get_request, webkit_navigation_policy_decision_get_navigation_action,
     webkit_policy_decision_ignore, webkit_uri_request_get_uri, webkit_web_context_new_ephemeral,
     webkit_web_view_can_go_back, webkit_web_view_can_go_forward,
@@ -32,9 +32,10 @@ use super::sync::sync_ui;
 
 pub(super) extern "C" fn on_ipc(_manager: *mut c_void, js_result: *mut c_void, user_data: *mut c_void) {
     let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    // WebKitGTK 4.1 script-message-received passes a JSCValue
+    // directly; treating it as a WebKitJavascriptResult corrupts it.
     let msg = unsafe {
-        let val = webkit_javascript_result_get_js_value(js_result);
-        let ptr = jsc_value_to_string(val);
+        let ptr = jsc_value_to_string(js_result);
         if ptr.is_null() {
             return;
         }
@@ -57,6 +58,9 @@ extern "C" fn on_load_finished(wv: *mut c_void, _event: c_int, user_data: *mut c
         let title = if title_ptr.is_null() { String::new() } else { CStr::from_ptr(title_ptr).to_string_lossy().to_string() };
         let can_back = webkit_web_view_can_go_back(wv) != 0;
         let can_forward = webkit_web_view_can_go_forward(wv) != 0;
+        if !url.is_empty() && url != "cariin://newtab" {
+            shell.last_loaded_url = url.clone();
+        }
         let active_id = shell.state.active_tab_id.clone();
         if let Some(tab) = shell.state.tabs.iter_mut().find(|t| t.id == active_id) {
             if !url.is_empty() && tab.url != "cariin://newtab" { tab.url = url; }
@@ -65,6 +69,17 @@ extern "C" fn on_load_finished(wv: *mut c_void, _event: c_int, user_data: *mut c
             tab.can_forward = can_forward;
         }
     }
+    sync_ui(&mut shell);
+}
+
+
+extern "C" fn on_web_process_terminated(_wv: *mut c_void, _reason: c_int, user_data: *mut c_void) {
+    // A dead web process must not take the shell down with it: note
+    // it, keep the window alive, later agent commands error plainly.
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    shell.state.status_notice = "Web process terminated; reload the page".into();
+    shell.last_loaded_url.clear();
     sync_ui(&mut shell);
 }
 
@@ -124,6 +139,8 @@ struct PageClickCtx {
 
 struct EvalCtx {
     reply: mpsc::Sender<String>,
+    script: String,
+    retried: bool,
 }
 
 struct ScreenshotCtx {
@@ -154,31 +171,82 @@ fn gerror_message(err: *mut c_void) -> String {
     }
 }
 
+
+// WebKitGTK 4.1 evaluate_javascript_finish returns a JSCValue
+// (transfer full): stringify it, then unref the GObject.
+fn js_result_string(value: *mut c_void) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    unsafe {
+        let ptr = jsc_value_to_string(value);
+        let out = if ptr.is_null() {
+            None
+        } else {
+            let text = CStr::from_ptr(ptr).to_string_lossy().to_string();
+            g_free(ptr as *mut c_void);
+            Some(text)
+        };
+        g_object_unref(value);
+        out
+    }
+}
+
 extern "C" fn on_eval_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
     let ctx = unsafe { Box::from_raw(user_data as *mut EvalCtx) };
     let mut err: *mut c_void = std::ptr::null_mut();
     let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
     if !err.is_null() {
+        if !val.is_null() {
+            unsafe { g_object_unref(val) };
+        }
         let msg = gerror_message(err);
+        if !ctx.retried && (msg.contains("SyntaxError") || msg.contains("Unexpected")) {
+            let retry = Box::new(EvalCtx { reply: ctx.reply, script: ctx.script.clone(), retried: true });
+            let cs = cstr(&agent::eval_wrap_js_fallback(&ctx.script));
+            unsafe {
+                webkit_web_view_evaluate_javascript(
+                    wv,
+                    cs.as_ptr(),
+                    -1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    on_eval_js_done as *const c_void,
+                    Box::into_raw(retry) as *mut c_void,
+                );
+            }
+            return;
+        }
         let _ = ctx.reply.send(format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&msg)));
         return;
     }
-    if val.is_null() {
-        let _ = ctx.reply.send(r#"{"ok":true,"result":null}"#.into());
-        return;
-    }
-    let raw = unsafe {
-        let ptr = jsc_value_to_string(val);
-        g_object_unref(val);
-        if ptr.is_null() {
+    let raw = match js_result_string(val) {
+        Some(raw) => raw,
+        None => {
             let _ = ctx.reply.send(r#"{"ok":true,"result":null}"#.into());
             return;
         }
-        let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
-        g_free(ptr as *mut c_void);
-        s
     };
-    // raw is the wrapper JSON: {"ok":true,"result":...} or {"ok":false,...}
+    // Direct-embed wrap only parses expression scripts; a syntax
+    // error means a statement script, retry once through eval().
+    if !ctx.retried && raw.contains("\"ok\":false") && (raw.contains("SyntaxError") || raw.contains("Unexpected")) {
+        let retry = Box::new(EvalCtx { reply: ctx.reply, script: ctx.script.clone(), retried: true });
+        let cs = cstr(&agent::eval_wrap_js_fallback(&ctx.script));
+        unsafe {
+            webkit_web_view_evaluate_javascript(
+                wv,
+                cs.as_ptr(),
+                -1,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                on_eval_js_done as *const c_void,
+                Box::into_raw(retry) as *mut c_void,
+            );
+        }
+        return;
+    }
     if json::parse(&raw).is_some() {
         let _ = ctx.reply.send(raw);
     } else {
@@ -227,7 +295,10 @@ extern "C" fn on_page_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut
     let mut err: *mut c_void = std::ptr::null_mut();
     let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
     if !err.is_null() {
-        unsafe { g_error_free(err); }
+        unsafe {
+            g_error_free(err);
+            if !val.is_null() { g_object_unref(val); }
+        }
         let _ = ctx.reply.send(r#"{"ok":false,"error":"page script error"}"#.into());
         return;
     }
@@ -235,16 +306,12 @@ extern "C" fn on_page_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut
         let _ = ctx.reply.send(r#"{"ok":false,"error":"empty page result"}"#.into());
         return;
     }
-    let raw = unsafe {
-        let ptr = jsc_value_to_string(val);
-        g_object_unref(val);
-        if ptr.is_null() {
+    let raw = match js_result_string(val) {
+        Some(raw) => raw,
+        None => {
             let _ = ctx.reply.send(r#"{"ok":false,"error":"null page string"}"#.into());
             return;
         }
-        let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
-        g_free(ptr as *mut c_void);
-        s
     };
     match agent::parse_page_items(&raw) {
         Ok(items) => {
@@ -265,7 +332,10 @@ extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mu
     let mut err: *mut c_void = std::ptr::null_mut();
     let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
     if !err.is_null() {
-        unsafe { g_error_free(err); }
+        unsafe {
+            g_error_free(err);
+            if !val.is_null() { g_object_unref(val); }
+        }
         let _ = ctx.reply.send(r#"{"ok":false,"error":"click script error"}"#.into());
         return;
     }
@@ -273,17 +343,7 @@ extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mu
         let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
         return;
     }
-    let status = unsafe {
-        let ptr = jsc_value_to_string(val);
-        g_object_unref(val);
-        if ptr.is_null() {
-            String::new()
-        } else {
-            let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
-            g_free(ptr as *mut c_void);
-            s
-        }
-    };
+    let status = js_result_string(val).unwrap_or_default();
     if status == "ok" {
         let _ = ctx.reply.send(r#"{"ok":true}"#.into());
     } else {
@@ -342,7 +402,7 @@ extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
                 continue;
             }
             let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
-            let ctx = Box::new(EvalCtx { reply: req.reply });
+            let ctx = Box::new(EvalCtx { reply: req.reply, script: script.to_string(), retried: false });
             let cs = cstr(&agent::eval_wrap_js(script));
             unsafe {
                 webkit_web_view_evaluate_javascript(
@@ -479,6 +539,7 @@ pub fn run_native(demo_mode: Option<&str>) {
             last_forward_seq: 0,
             last_clipboard_seq: 0,
             last_loaded_url: String::new(),
+            last_split_url: String::new(),
             last_find: String::new(),
             agent_rx,
             page_refs: Vec::new(),
@@ -498,9 +559,11 @@ pub fn run_native(demo_mode: Option<&str>) {
 
         let sig_load = cstr("load-changed");
         let sig_policy = cstr("decide-policy");
+        let sig_terminated = cstr("web-process-terminated");
         for wv in [content_wv, private_wv] {
             g_signal_connect_data(wv, sig_load.as_ptr(), on_load_finished as *const c_void, shared_ptr, std::ptr::null(), 0);
             g_signal_connect_data(wv, sig_policy.as_ptr(), on_decide_policy as *const c_void, shared_ptr, std::ptr::null(), 0);
+            g_signal_connect_data(wv, sig_terminated.as_ptr(), on_web_process_terminated as *const c_void, shared_ptr, std::ptr::null(), 0);
         }
 
         let root_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
