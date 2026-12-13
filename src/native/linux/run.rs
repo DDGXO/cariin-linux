@@ -1,0 +1,413 @@
+use std::cell::RefCell;
+use std::ffi::{c_int, c_void, CStr};
+use std::rc::Rc;
+use std::sync::mpsc;
+
+use crate::agent;
+use crate::engine;
+use crate::json;
+use crate::model::ActiveSurface;
+use crate::net;
+use crate::store;
+
+use super::ffi::{
+    g_error_free, g_free, g_object_unref, g_signal_connect_data, g_timeout_add, gtk_box_new,
+    gtk_box_pack_start, gtk_container_add, gtk_init, gtk_main, gtk_main_quit,
+    gtk_stack_add_named, gtk_stack_new, gtk_widget_hide, gtk_widget_set_size_request,
+    gtk_widget_show_all, gtk_window_new, gtk_window_set_default_size, gtk_window_set_title,
+    jsc_value_to_string, webkit_javascript_result_get_js_value,
+    webkit_navigation_action_get_request, webkit_navigation_policy_decision_get_navigation_action,
+    webkit_policy_decision_ignore, webkit_uri_request_get_uri, webkit_web_context_new_ephemeral,
+    webkit_web_view_can_go_back, webkit_web_view_can_go_forward,
+    webkit_web_view_evaluate_javascript, webkit_web_view_evaluate_javascript_finish,
+    webkit_web_view_get_title, webkit_web_view_get_uri, webkit_web_view_new,
+    webkit_web_view_new_with_context, GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
+    WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION,
+};
+use super::shell::{cstr, make_ui_wv, NativeShell};
+use super::sync::sync_ui;
+
+pub(super) extern "C" fn on_ipc(_manager: *mut c_void, js_result: *mut c_void, user_data: *mut c_void) {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let msg = unsafe {
+        let val = webkit_javascript_result_get_js_value(js_result);
+        let ptr = jsc_value_to_string(val);
+        if ptr.is_null() {
+            return;
+        }
+        let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
+        g_free(ptr as *mut c_void);
+        s
+    };
+    let mut shell = cell.borrow_mut();
+    let _ = engine::apply_intent(&mut shell.state, &msg);
+    sync_ui(&mut shell);
+}
+
+extern "C" fn on_load_finished(wv: *mut c_void, _event: c_int, user_data: *mut c_void) {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    unsafe {
+        let uri_ptr = webkit_web_view_get_uri(wv);
+        let title_ptr = webkit_web_view_get_title(wv);
+        let url = if uri_ptr.is_null() { String::new() } else { CStr::from_ptr(uri_ptr).to_string_lossy().to_string() };
+        let title = if title_ptr.is_null() { String::new() } else { CStr::from_ptr(title_ptr).to_string_lossy().to_string() };
+        let can_back = webkit_web_view_can_go_back(wv) != 0;
+        let can_forward = webkit_web_view_can_go_forward(wv) != 0;
+        let active_id = shell.state.active_tab_id.clone();
+        if let Some(tab) = shell.state.tabs.iter_mut().find(|t| t.id == active_id) {
+            if !url.is_empty() && tab.url != "cariin://newtab" { tab.url = url; }
+            if !title.is_empty() && tab.url != "cariin://newtab" { tab.title = title; }
+            tab.can_back = can_back;
+            tab.can_forward = can_forward;
+        }
+    }
+    sync_ui(&mut shell);
+}
+
+extern "C" fn on_decide_policy(
+    _wv: *mut c_void,
+    decision: *mut c_void,
+    decision_type: c_int,
+    user_data: *mut c_void,
+) -> c_int {
+    if decision_type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION {
+        return 0;
+    }
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let uri = unsafe {
+        let action = webkit_navigation_policy_decision_get_navigation_action(decision);
+        if action.is_null() { return 0; }
+        let req = webkit_navigation_action_get_request(action);
+        if req.is_null() { return 0; }
+        let ptr = webkit_uri_request_get_uri(req);
+        if ptr.is_null() { return 0; }
+        CStr::from_ptr(ptr).to_string_lossy().to_string()
+    };
+    let domain = net::extract_domain(&uri);
+    let mut shell = cell.borrow_mut();
+    let blocker_on = shell.state.active_profile().is_some_and(|p| p.blocker_enabled);
+    if net::is_blocked_domain(&domain, blocker_on, &shell.state.paused_blocker_domains)
+        || net::is_focus_blocked(&domain, shell.state.focus.active, &shell.state.focus.blocked_domains)
+    {
+        shell.state.total_blocked += 1;
+        shell.state.status_notice = format!("Blocked by WebKitGTK policy: {domain}");
+        unsafe { webkit_policy_decision_ignore(decision); }
+        sync_ui(&mut shell);
+        return 1;
+    }
+    0
+}
+
+extern "C" fn on_destroy(_w: *mut c_void, _d: *mut c_void) {
+    unsafe { gtk_main_quit(); }
+}
+
+extern "C" fn on_initial_sync(user_data: *mut c_void) -> c_int {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    sync_ui(&mut shell);
+    0
+}
+
+struct PageEvalCtx {
+    shell_ptr: *mut c_void,
+    reply: mpsc::Sender<String>,
+}
+
+struct PageClickCtx {
+    reply: mpsc::Sender<String>,
+}
+
+extern "C" fn on_page_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
+    let ctx = unsafe { Box::from_raw(user_data as *mut PageEvalCtx) };
+    let mut err: *mut c_void = std::ptr::null_mut();
+    let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
+    if !err.is_null() {
+        unsafe { g_error_free(err); }
+        let _ = ctx.reply.send(r#"{"ok":false,"error":"page script error"}"#.into());
+        return;
+    }
+    if val.is_null() {
+        let _ = ctx.reply.send(r#"{"ok":false,"error":"empty page result"}"#.into());
+        return;
+    }
+    let raw = unsafe {
+        let ptr = jsc_value_to_string(val);
+        g_object_unref(val);
+        if ptr.is_null() {
+            let _ = ctx.reply.send(r#"{"ok":false,"error":"null page string"}"#.into());
+            return;
+        }
+        let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
+        g_free(ptr as *mut c_void);
+        s
+    };
+    match agent::parse_page_items(&raw) {
+        Ok(items) => {
+            let resp = agent::format_page_response(&items);
+            let cell = unsafe { &*(ctx.shell_ptr as *const RefCell<NativeShell>) };
+            let mut shell = cell.borrow_mut();
+            shell.page_refs = items;
+            let _ = ctx.reply.send(resp);
+        }
+        Err(e) => {
+            let _ = ctx.reply.send(format!(r#"{{"ok":false,"error":{}}}"#, json::escape(&e)));
+        }
+    }
+}
+
+extern "C" fn on_click_js_done(wv: *mut c_void, res: *mut c_void, user_data: *mut c_void) {
+    let ctx = unsafe { Box::from_raw(user_data as *mut PageClickCtx) };
+    let mut err: *mut c_void = std::ptr::null_mut();
+    let val = unsafe { webkit_web_view_evaluate_javascript_finish(wv, res, &mut err) };
+    if !err.is_null() {
+        unsafe { g_error_free(err); }
+        let _ = ctx.reply.send(r#"{"ok":false,"error":"click script error"}"#.into());
+        return;
+    }
+    if val.is_null() {
+        let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
+        return;
+    }
+    let status = unsafe {
+        let ptr = jsc_value_to_string(val);
+        g_object_unref(val);
+        if ptr.is_null() {
+            String::new()
+        } else {
+            let s = CStr::from_ptr(ptr).to_string_lossy().to_string();
+            g_free(ptr as *mut c_void);
+            s
+        }
+    };
+    if status == "ok" {
+        let _ = ctx.reply.send(r#"{"ok":true}"#.into());
+    } else {
+        let _ = ctx.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
+    }
+}
+
+extern "C" fn on_agent_poll(user_data: *mut c_void) -> c_int {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut requests = Vec::new();
+    {
+        let mut shell = cell.borrow_mut();
+        while let Ok(req) = shell.agent_rx.try_recv() {
+            requests.push(req);
+        }
+    }
+    if requests.is_empty() {
+        return 1;
+    }
+    let mut shell = cell.borrow_mut();
+    let mut needs_sync = false;
+    for req in requests {
+        let trimmed = req.cmd.trim();
+        if trimmed == "page" {
+            let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
+            if shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+                let _ = req.reply.send(r#"{"ok":false,"error":"no web page loaded"}"#.into());
+                continue;
+            }
+            let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
+            let ctx = Box::new(PageEvalCtx { shell_ptr: user_data, reply: req.reply });
+            let cs = cstr(agent::PAGE_COLLECT_JS);
+            unsafe {
+                webkit_web_view_evaluate_javascript(
+                    active_wv,
+                    cs.as_ptr(),
+                    -1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    on_page_js_done as *const c_void,
+                    Box::into_raw(ctx) as *mut c_void,
+                );
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("click ") {
+            let arg = rest.trim();
+            if let Some(num_str) = arg.strip_prefix("@p") {
+                let idx = num_str.parse::<usize>().ok().filter(|&n| n >= 1 && n <= shell.page_refs.len());
+                let active_url = shell.state.active_tab().map(|t| t.url.as_str()).unwrap_or("");
+                if idx.is_none() || shell.state.active_surface != ActiveSurface::Web || active_url.is_empty() || active_url == "cariin://newtab" {
+                    let _ = req.reply.send(r#"{"ok":false,"error":"unknown ref"}"#.into());
+                    continue;
+                }
+                let active_wv = if shell.state.is_private() { shell.private_wv } else { shell.content_wv };
+                let ctx = Box::new(PageClickCtx { reply: req.reply });
+                let js = agent::click_page_js(idx.unwrap() - 1);
+                let cs = cstr(&js);
+                unsafe {
+                    webkit_web_view_evaluate_javascript(
+                        active_wv,
+                        cs.as_ptr(),
+                        -1,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        on_click_js_done as *const c_void,
+                        Box::into_raw(ctx) as *mut c_void,
+                    );
+                }
+                continue;
+            }
+        }
+        let (resp, changed) = agent::handle_command(&mut shell.state, &req.cmd);
+        if changed {
+            needs_sync = true;
+        }
+        let _ = req.reply.send(resp);
+    }
+    if needs_sync {
+        sync_ui(&mut shell);
+    }
+    1
+}
+
+extern "C" fn on_demo_step_web(user_data: *mut c_void) -> c_int {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    let _ = engine::apply_intent(&mut shell.state, r#"{"type":"navigate","url":"https://example.com"}"#);
+    sync_ui(&mut shell);
+    0
+}
+
+extern "C" fn on_demo_step_work(user_data: *mut c_void) -> c_int {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    let _ = engine::apply_intent(&mut shell.state, r#"{"type":"set_mode","mode":"work"}"#);
+    let _ = engine::apply_intent(&mut shell.state, r#"{"type":"work_start","objective":"Compare browser engines"}"#);
+    sync_ui(&mut shell);
+    0
+}
+
+extern "C" fn on_demo_step_settings(user_data: *mut c_void) -> c_int {
+    let cell = unsafe { &*(user_data as *const RefCell<NativeShell>) };
+    let mut shell = cell.borrow_mut();
+    let _ = engine::apply_intent(&mut shell.state, r#"{"type":"set_mode","mode":"browse"}"#);
+    let _ = engine::apply_intent(&mut shell.state, r#"{"type":"set_surface","surface":"settings"}"#);
+    sync_ui(&mut shell);
+    0
+}
+
+pub fn run_native(demo_mode: Option<&str>) {
+    unsafe {
+        gtk_init(std::ptr::null_mut(), std::ptr::null_mut());
+        let win = gtk_window_new(0);
+        let title = cstr("Cariin");
+        gtk_window_set_title(win, title.as_ptr());
+        gtk_window_set_default_size(win, 1440, 900);
+        let sig_destroy = cstr("destroy");
+        g_signal_connect_data(win, sig_destroy.as_ptr(), on_destroy as *const c_void, std::ptr::null_mut(), std::ptr::null(), 0);
+
+        let state = store::load_state();
+        let (agent_tx, agent_rx) = mpsc::channel();
+        agent::start_socket_server(agent_tx);
+        let shell_rc = Rc::new(RefCell::new(NativeShell {
+            state,
+            sidebar_wv: std::ptr::null_mut(),
+            topbar_wv: std::ptr::null_mut(),
+            stage_wv: std::ptr::null_mut(),
+            toolslot_wv: std::ptr::null_mut(),
+            statusbar_wv: std::ptr::null_mut(),
+            stack: std::ptr::null_mut(),
+            content_wv: std::ptr::null_mut(),
+            split_wv: std::ptr::null_mut(),
+            private_wv: std::ptr::null_mut(),
+            last_nav_seq: 0,
+            last_reload_seq: 0,
+            last_back_seq: 0,
+            last_forward_seq: 0,
+            last_clipboard_seq: 0,
+            last_loaded_url: String::new(),
+            last_find: String::new(),
+            agent_rx,
+            page_refs: Vec::new(),
+        }));
+        let shared_ptr = Rc::as_ptr(&shell_rc) as *mut c_void;
+
+        let sidebar_wv = make_ui_wv("sidebar", shared_ptr);
+        let topbar_wv = make_ui_wv("topbar", shared_ptr);
+        let stage_wv = make_ui_wv("stage", shared_ptr);
+        let toolslot_wv = make_ui_wv("toolslot", shared_ptr);
+        let statusbar_wv = make_ui_wv("statusbar", shared_ptr);
+
+        let content_wv = webkit_web_view_new();
+        let split_wv = webkit_web_view_new();
+        let eph_ctx = webkit_web_context_new_ephemeral();
+        let private_wv = webkit_web_view_new_with_context(eph_ctx);
+
+        let sig_load = cstr("load-changed");
+        let sig_policy = cstr("decide-policy");
+        for wv in [content_wv, private_wv] {
+            g_signal_connect_data(wv, sig_load.as_ptr(), on_load_finished as *const c_void, shared_ptr, std::ptr::null(), 0);
+            g_signal_connect_data(wv, sig_policy.as_ptr(), on_decide_policy as *const c_void, shared_ptr, std::ptr::null(), 0);
+        }
+
+        let root_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        let right_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        let middle_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        let web_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        let stack = gtk_stack_new();
+
+        gtk_widget_set_size_request(sidebar_wv, 268, -1);
+        gtk_widget_set_size_request(topbar_wv, -1, 44);
+        gtk_widget_set_size_request(statusbar_wv, -1, 26);
+        gtk_widget_set_size_request(toolslot_wv, 340, -1);
+
+        gtk_box_pack_start(web_box, content_wv, 1, 1, 0);
+        gtk_box_pack_start(web_box, private_wv, 1, 1, 0);
+        gtk_box_pack_start(web_box, split_wv, 1, 1, 0);
+
+        let name_int = cstr("internal");
+        let name_web = cstr("web");
+        gtk_stack_add_named(stack, stage_wv, name_int.as_ptr());
+        gtk_stack_add_named(stack, web_box, name_web.as_ptr());
+
+        gtk_box_pack_start(middle_box, stack, 1, 1, 0);
+        gtk_box_pack_start(middle_box, toolslot_wv, 0, 1, 0);
+
+        gtk_box_pack_start(right_box, topbar_wv, 0, 1, 0);
+        gtk_box_pack_start(right_box, middle_box, 1, 1, 0);
+        gtk_box_pack_start(right_box, statusbar_wv, 0, 1, 0);
+
+        gtk_box_pack_start(root_box, sidebar_wv, 0, 1, 0);
+        gtk_box_pack_start(root_box, right_box, 1, 1, 0);
+
+        gtk_container_add(win, root_box);
+
+        {
+            let mut s = shell_rc.borrow_mut();
+            s.sidebar_wv = sidebar_wv;
+            s.topbar_wv = topbar_wv;
+            s.stage_wv = stage_wv;
+            s.toolslot_wv = toolslot_wv;
+            s.statusbar_wv = statusbar_wv;
+            s.stack = stack;
+            s.content_wv = content_wv;
+            s.split_wv = split_wv;
+            s.private_wv = private_wv;
+        }
+
+        gtk_widget_show_all(win);
+        gtk_widget_hide(toolslot_wv);
+        gtk_widget_hide(split_wv);
+        gtk_widget_hide(private_wv);
+
+        g_timeout_add(600, on_initial_sync, shared_ptr);
+        g_timeout_add(50, on_agent_poll, shared_ptr);
+        if demo_mode == Some("web") {
+            g_timeout_add(1200, on_demo_step_web, shared_ptr);
+        } else if demo_mode == Some("work") {
+            g_timeout_add(1200, on_demo_step_work, shared_ptr);
+        } else if demo_mode == Some("settings") {
+            g_timeout_add(1200, on_demo_step_settings, shared_ptr);
+        }
+
+        gtk_main();
+        std::mem::forget(shell_rc);
+    }
+}

@@ -1,0 +1,214 @@
+use super::*;
+use model::{ActiveSurface, AppMode, AppState, SidebarMode, ToolSlot};
+
+#[test]
+fn test_f001_f002_shell_sidebar_and_modes() {
+    let mut s = AppState::default_new();
+    assert_eq!(s.mode, AppMode::Browse);
+    assert_eq!(s.sidebar_mode, SidebarMode::Expanded);
+    engine::apply_intent(&mut s, r#"{"type":"set_mode","mode":"work"}"#).unwrap();
+    assert_eq!(s.mode, AppMode::Work);
+    assert_eq!(s.active_surface, ActiveSurface::Work);
+    assert_eq!(s.sidebar_mode, SidebarMode::Compact);
+    engine::apply_intent(&mut s, r#"{"type":"set_sidebar_width","width":320}"#).unwrap();
+    assert_eq!(s.sidebar_width, 320);
+    engine::apply_intent(&mut s, r#"{"type":"set_sidebar_width","width":999}"#).unwrap();
+    assert_eq!(s.sidebar_width, 460);
+}
+
+#[test]
+fn test_f003_f009_navigation_blocker_and_focus() {
+    let mut s = AppState::default_new();
+    assert_eq!(
+        net::normalize_url_or_search("example.com", "https://duckduckgo.com/?q="),
+        "https://example.com"
+    );
+    assert_eq!(
+        net::normalize_url_or_search("rust browser", "https://duckduckgo.com/?q="),
+        "https://duckduckgo.com/?q=rust+browser"
+    );
+    assert_eq!(
+        net::normalize_url_or_search("!g kucing", "https://duckduckgo.com/?q="),
+        "https://www.google.com/search?q=kucing"
+    );
+    assert_eq!(
+        net::normalize_url_or_search("!d kucing", "google"),
+        "https://duckduckgo.com/?q=kucing"
+    );
+    assert_eq!(
+        net::normalize_url_or_search("!b kucing", "duckduckgo"),
+        "https://www.bing.com/search?q=kucing"
+    );
+    assert_eq!(
+        net::normalize_url_or_search("!br kucing", "duckduckgo"),
+        "https://search.brave.com/search?q=kucing"
+    );
+    assert_eq!(
+        net::normalize_url_or_search("kucing", "https://kagi.com/search?q={query}"),
+        "https://kagi.com/search?q=kucing"
+    );
+    engine::apply_intent(&mut s, r#"{"type":"navigate","url":"https://doubleclick.net/ad"}"#).unwrap();
+    assert_eq!(s.total_blocked, 1);
+    engine::apply_intent(&mut s, r#"{"type":"blocker_toggle_site","domain":"doubleclick.net"}"#).unwrap();
+    assert!(s.paused_blocker_domains.contains(&"doubleclick.net".to_string()));
+    engine::apply_intent(&mut s, r#"{"type":"focus_toggle"}"#).unwrap();
+    assert!(s.focus.active);
+    engine::apply_intent(&mut s, r#"{"type":"navigate","url":"https://reddit.com"}"#).unwrap();
+    assert!(s.status_notice.contains("Blocked by Focus Round"));
+}
+
+#[test]
+fn test_f004_f005_tabs_spaces_split_bookmarks() {
+    let mut s = AppState::default_new();
+    engine::apply_intent(&mut s, r#"{"type":"tab_new","url":"https://example.org"}"#).unwrap();
+    assert_eq!(s.tabs.len(), 2);
+    let tid = s.active_tab_id.clone();
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_pin","id":"{tid}"}}"#)).unwrap();
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_sleep","id":"{tid}"}}"#)).unwrap();
+    assert!(s.tabs.iter().find(|t| t.id == tid).unwrap().pinned);
+    assert!(s.tabs.iter().find(|t| t.id == tid).unwrap().sleeping);
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"split_toggle","id":"{tid}"}}"#)).unwrap();
+    assert_eq!(s.split_tab_id.as_deref(), Some(tid.as_str()));
+    engine::apply_intent(&mut s, r#"{"type":"bookmark_toggle"}"#).unwrap();
+    assert_eq!(s.bookmarks.len(), 1);
+    engine::apply_intent(&mut s, r#"{"type":"space_new","name":"Dev"}"#).unwrap();
+    assert_eq!(s.spaces.len(), 3);
+    let dev_sp = s.active_space_id.clone();
+
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_duplicate","id":"{tid}"}}"#)).unwrap();
+    assert_eq!(s.tabs.len(), 3);
+    let dup_id = s.active_tab_id.clone();
+    assert_ne!(dup_id, tid);
+    assert_eq!(s.tabs.iter().find(|t| t.id == dup_id).unwrap().url, "https://example.org");
+
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_move_space","id":"{dup_id}","space_id":"{dev_sp}"}}"#)).unwrap();
+    assert_eq!(s.tabs.iter().find(|t| t.id == dup_id).unwrap().space_id, dev_sp);
+
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_copy_link","id":"{dup_id}"}}"#)).unwrap();
+    assert_eq!(s.clipboard_text, "https://example.org");
+    assert_eq!(s.clipboard_seq, 1);
+
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_close","id":"{dup_id}"}}"#)).unwrap();
+    assert_eq!(s.tabs.len(), 2);
+    assert_eq!(s.closed_tabs.len(), 1);
+    engine::apply_intent(&mut s, r#"{"type":"tab_reopen"}"#).unwrap();
+    assert_eq!(s.tabs.len(), 3);
+    assert_eq!(s.closed_tabs.len(), 0);
+    assert_eq!(s.active_tab().unwrap().url, "https://example.org");
+
+    let first_id = s.tabs[0].id.clone();
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_close_below","id":"{first_id}"}}"#)).unwrap();
+    assert_eq!(s.tabs.len(), 1);
+    assert_eq!(s.closed_tabs.len(), 2);
+
+    engine::apply_intent(&mut s, r#"{"type":"tab_new","url":"https://a.example"}"#).unwrap();
+    engine::apply_intent(&mut s, r#"{"type":"tab_new","url":"https://b.example"}"#).unwrap();
+    let keep_id = s.active_tab_id.clone();
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"tab_close_others","id":"{keep_id}"}}"#)).unwrap();
+    assert_eq!(s.tabs.len(), 1);
+    assert_eq!(s.tabs[0].id, keep_id);
+}
+
+#[test]
+fn test_f006_profiles_and_private_isolation() {
+    let mut s = AppState::default_new();
+    engine::apply_intent(&mut s, r#"{"type":"profile_create","name":"Incognito","is_private":true}"#).unwrap();
+    assert!(s.is_private());
+    engine::apply_intent(&mut s, r#"{"type":"private_close"}"#).unwrap();
+    assert!(!s.is_private());
+    assert_eq!(s.active_profile_id, "default");
+    engine::apply_intent(&mut s, r#"{"type":"profile_delete","id":"default"}"#).unwrap();
+    assert_eq!(s.profiles.len(), 1);
+}
+
+#[test]
+fn test_f008_f010_f011_f012_launcher_tasks_notes_history() {
+    let mut s = AppState::default_new();
+    engine::apply_intent(&mut s, r#"{"type":"launcher_toggle"}"#).unwrap();
+    assert!(s.launcher_open);
+    engine::apply_intent(&mut s, r#"{"type":"task_add","title":"Call Anna tomorrow","source_url":"https://example.com"}"#).unwrap();
+    assert_eq!(s.tasks.len(), 1);
+    assert_eq!(s.tasks[0].list, "upcoming");
+    engine::apply_intent(&mut s, r#"{"type":"note_save","id":"","title":"Design","content":"Hello **md**"}"#).unwrap();
+    assert_eq!(s.notes.len(), 1);
+    engine::apply_intent(&mut s, r#"{"type":"download_add","url":"https://example.com/file.zip"}"#).unwrap();
+    assert_eq!(s.downloads.len(), 1);
+    engine::apply_intent(&mut s, r#"{"type":"history_clear"}"#).unwrap();
+    assert!(s.history.is_empty());
+}
+
+#[test]
+fn test_f014_f015_f016_f017_f018_ask_work_ext_mini_settings_onboarding() {
+    let mut s = AppState::default_new();
+    engine::apply_intent(&mut s, r#"{"type":"set_tool_slot","slot":"ask"}"#).unwrap();
+    assert_eq!(s.tool_slot, ToolSlot::Ask);
+    engine::apply_intent(&mut s, r#"{"type":"ask_send","prompt":"Summarize"}"#).unwrap();
+    assert_eq!(s.ask_messages.len(), 2);
+    engine::apply_intent(&mut s, r#"{"type":"ask_continue_in_work"}"#).unwrap();
+    assert_eq!(s.mode, AppMode::Work);
+    engine::apply_intent(&mut s, r#"{"type":"work_start","objective":"Compare tools"}"#).unwrap();
+    assert!(s.work.pending_approval.is_some());
+    engine::apply_intent(&mut s, r#"{"type":"work_approve","approved":true}"#).unwrap();
+    assert_eq!(s.work.status, "completed");
+
+    engine::apply_intent(&mut s, r#"{"type":"mini_open","url":"https://example.com"}"#).unwrap();
+    let mid = s.mini_windows[0].id.clone();
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"mini_promote","id":"{mid}"}}"#)).unwrap();
+    assert!(s.mini_windows.is_empty());
+
+    engine::apply_intent(&mut s, r#"{"type":"ext_toggle","id":"ext-darkreader"}"#).unwrap();
+    engine::apply_intent(&mut s, r#"{"type":"setting_set","key":"ui.theme","value":"dark"}"#).unwrap();
+    assert_eq!(s.settings.get("ui.theme").map(String::as_str), Some("dark"));
+    engine::apply_intent(&mut s, r#"{"type":"onboarding_finish","theme":"light"}"#).unwrap();
+    assert_eq!(s.settings.get("ui.theme").map(String::as_str), Some("light"));
+}
+
+#[test]
+fn test_button_intents_roundtrip() {
+    let mut s = AppState::default_new();
+    // Ask panel (topbar Ask button)
+    engine::apply_intent(&mut s, r#"{"type":"set_tool_slot","slot":"ask"}"#).unwrap();
+    assert_eq!(s.tool_slot, ToolSlot::Ask);
+    engine::apply_intent(&mut s, r#"{"type":"set_tool_slot","slot":"ask"}"#).unwrap();
+    assert_eq!(s.tool_slot, ToolSlot::None);
+    // Notes panel
+    engine::apply_intent(&mut s, r#"{"type":"set_tool_slot","slot":"notes"}"#).unwrap();
+    assert_eq!(s.tool_slot, ToolSlot::Notes);
+    engine::apply_intent(&mut s, r#"{"type":"set_tool_slot","slot":"none"}"#).unwrap();
+    assert_eq!(s.tool_slot, ToolSlot::None);
+    // Work mode
+    engine::apply_intent(&mut s, r#"{"type":"set_mode","mode":"work"}"#).unwrap();
+    assert_eq!(s.mode, AppMode::Work);
+    engine::apply_intent(&mut s, r#"{"type":"set_mode","mode":"browse"}"#).unwrap();
+    assert_eq!(s.mode, AppMode::Browse);
+    // Focus toggle
+    assert!(!s.focus.active);
+    engine::apply_intent(&mut s, r#"{"type":"focus_toggle"}"#).unwrap();
+    assert!(s.focus.active);
+    assert!(s.focus.remaining_secs > 0);
+    engine::apply_intent(&mut s, r#"{"type":"focus_toggle"}"#).unwrap();
+    assert!(!s.focus.active);
+    // Star/bookmark needs a real page
+    engine::apply_intent(&mut s, r#"{"type":"navigate","url":"https://example.com"}"#).unwrap();
+    assert_eq!(s.bookmarks.len(), 0);
+    engine::apply_intent(&mut s, r#"{"type":"bookmark_toggle"}"#).unwrap();
+    assert_eq!(s.bookmarks.len(), 1);
+    engine::apply_intent(&mut s, r#"{"type":"bookmark_toggle"}"#).unwrap();
+    assert_eq!(s.bookmarks.len(), 0);
+    // Split view with a second tab
+    engine::apply_intent(&mut s, r#"{"type":"tab_new"}"#).unwrap();
+    let other = s.tabs.iter().find(|t| t.id != s.active_tab_id).map(|t| t.id.clone()).unwrap();
+    engine::apply_intent(&mut s, &format!(r#"{{"type":"split_toggle","id":"{other}"}}"#)).unwrap();
+    assert_eq!(s.split_tab_id.as_deref(), Some(other.as_str()));
+    // Settings control (theme)
+    engine::apply_intent(&mut s, r#"{"type":"setting_set","key":"ui.theme","value":"dark"}"#).unwrap();
+    assert_eq!(s.settings.get("ui.theme").map(String::as_str), Some("dark"));
+    // Blocker global toggle
+    engine::apply_intent(&mut s, r#"{"type":"blocker_toggle_global"}"#).unwrap();
+    // Surfaces used by sidebar tray buttons
+    for surf in ["history", "downloads", "tasks", "notes", "time", "extensions", "settings"] {
+        engine::apply_intent(&mut s, &format!(r#"{{"type":"set_surface","surface":"{surf}"}}"#)).unwrap();
+    }
+    // Launcher
+    engine::apply_intent(&mut s, r#"{"type":"launcher_toggle"}"#).unwrap();
+}
